@@ -1,0 +1,157 @@
+---
+title: "Exploração da Integração Harmony — Escolha de Resolução"
+author: "Juliana Pinto"
+date: today
+format:
+  html:
+    embed-resources: true
+    toc: true
+    toc-depth: 3
+editor: visual
+---
+
+```{=html}
+<!--
+Rodar após o script 12_final_integration.R.
+Arquivos esperados em data/sc_reference/processed/integrated/harmony/:
+  - all_datasets_harmony.rds
+  - plots/umap_harmony_dataset.png
+  - plots/umap_harmony_singler.png
+  - plots/umap_harmony_clusters_res0.3.png
+  - plots/umap_harmony_clusters_res0.5.png
+  - plots/umap_harmony_clusters_res0.8.png
+  - plots/umap_harmony_clusters_res1.0.png
+-->
+```
+
+## Setup
+
+```{r libs, message=FALSE, warning=FALSE}
+library(Seurat)
+library(ggplot2)
+library(dplyr)
+library(patchwork)
+library(knitr)
+
+theme_set(theme_classic(base_size = 12))
+```
+
+```{r config}
+config_path <- here::here(
+  "chapter_2_sc_deconv_benchmarking", "01_sc_matrix",
+  "scripts", "02_sc_integration_matrix", "config_integration.R"
+)
+source(config_path)
+
+harmony_dir  <- dirname(integrated_seurat_path)
+plots_dir    <- file.path(harmony_dir, "plots")
+```
+
+```{r load}
+cat("Carregando objeto integrado...\n")
+seurat <- readRDS(integrated_seurat_path)
+cat("Células:", ncol(seurat), "\n")
+cat("Genes:", nrow(seurat), "\n")
+
+# Colunas de cluster disponíveis
+cluster_cols <- grep("harmony_clusters_res", colnames(seurat@meta.data), value = TRUE)
+cat("Resoluções disponíveis:", paste(cluster_cols, collapse = ", "), "\n")
+```
+
+## 1. UMAP — Batch e labels provisórios
+
+```{r umap-batch, results='asis'}
+for (f in c("umap_harmony_dataset.png", "umap_harmony_singler.png")) {
+  path <- file.path(plots_dir, f)
+  if (file.exists(path)) {
+    img_b64 <- base64enc::dataURI(file = path, mime = "image/png")
+    cat(sprintf('<img src="%s" style="width:100%%"/>\n\n', img_b64))
+  }
+}
+```
+
+## 2. UMAPs por resolução de cluster
+
+Cada resolução gera um número diferente de clusters. Avalie qual captura melhor os tipos celulares esperados em câncer gástrico (epiteliais, imunes, estromais).
+
+```{r umap-clusters, results='asis'}
+resolutions <- c(0.3, 0.5, 0.8, 1.0)
+for (res in resolutions) {
+  f <- file.path(plots_dir, sprintf("umap_harmony_clusters_res%.1f.png", res))
+  col <- paste0("harmony_clusters_res", res)
+  n_clusters <- if (col %in% colnames(seurat@meta.data)) {
+    length(unique(seurat[[col, drop = TRUE]]))
+  } else NA
+
+  cat(sprintf("\n### Resolução %.1f — %s clusters\n\n",
+              res, ifelse(is.na(n_clusters), "?", n_clusters)))
+
+  if (file.exists(f)) {
+    img_b64 <- base64enc::dataURI(file = f, mime = "image/png")
+    cat(sprintf('<img src="%s" style="width:100%%"/>\n\n', img_b64))
+  }
+}
+```
+
+## 3. Número de células por cluster
+
+```{r cells-per-cluster}
+res_chosen <- "harmony_clusters_res0.5"  # ajusta após inspecção visual
+
+seurat[[res_chosen, drop = TRUE]] |>
+  table() |>
+  as.data.frame() |>
+  setNames(c("cluster", "n_cells")) |>
+  arrange(desc(n_cells)) |>
+  kable(caption = paste("Células por cluster —", res_chosen))
+```
+
+## 4. Composição de batch por cluster
+
+```{r batch-composition}
+df <- seurat@meta.data |>
+  select(dataset_id, cluster = all_of(res_chosen)) |>
+  count(cluster, dataset_id) |>
+  group_by(cluster) |>
+  mutate(pct = n / sum(n) * 100) |>
+  ungroup()
+
+ggplot(df, aes(x = cluster, y = pct, fill = dataset_id)) +
+  geom_col() +
+  scale_y_continuous(labels = scales::percent_format(scale = 1)) +
+  labs(title = paste("Composição de batch por cluster —", res_chosen),
+       x = "Cluster", y = "% células", fill = "Dataset") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+## 5. Labels provisórios por cluster (singler_hpca)
+
+```{r singler-per-cluster}
+if ("singler_hpca" %in% colnames(seurat@meta.data)) {
+  seurat@meta.data |>
+    select(cluster = all_of(res_chosen), singler_hpca) |>
+    count(cluster, singler_hpca) |>
+    group_by(cluster) |>
+    slice_max(n, n = 3) |>
+    ungroup() |>
+    kable(caption = "Top 3 labels singler_hpca por cluster (provisório)")
+}
+```
+
+## 6. Decisão
+
+<!-- Preencher após inspecção visual -->
+
+**Resolução escolhida:** \_\_\_\_\_\_\_
+
+**Justificativa:**
+
+-   Número de clusters biologicamente interpretável:
+-   Clusters de tipos esperados (epiteliais, T cells, B cells, mieloides, fibroblastos):
+-   Clusters com contaminação de batch:
+
+**Atualizar no config_integration.R antes do script 13:**
+
+``` r
+resolution_annotation <-   # resolução escolhida aqui
+```

@@ -1,0 +1,172 @@
+---
+title: "Integration Benchmark Results"
+author: "Juliana Pinto"
+date: today
+format:
+  html:
+    embed-resources: true
+    toc: true
+    toc-depth: 3
+editor: visual
+---
+
+```{=html}
+<!--
+Run after scripts 11 and 11b have completed.
+Expected files in data/sc_reference/processed/integrated/benchmark/:
+  - scib_scores.csv / scib_scores_with_scvi.csv
+  - scib_metrics.csv / scib_metrics_with_scvi.csv
+  - umap_pca.png, umap_pca_harmony.png, umap_scanorama.png, umap_scvi.png
+-->
+```
+
+# Integration Benchmark
+
+Comparison of integration methods using the scib-metrics framework (Luecken et al. 2022, *Nature Methods*). Scoring weights: **40% batch removal + 60% bio conservation**.
+
+> **Note on cell type labels:** Labels shown in UMAPs are provisional — SingleR with the HPCA reference (generic human reference). Definitive annotation will be performed after integration (script 13). Labels here serve only to verify that biological structure is preserved across methods.
+
+## Setup
+
+```{r libs, message=FALSE, warning=FALSE}
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(tibble)
+library(patchwork)
+library(pheatmap)
+library(knitr)
+library(base64enc)
+
+theme_set(theme_classic(base_size = 12))
+```
+
+```{r load-config}
+config_path <- here::here(
+  "chapter_2_sc_deconv_benchmarking", "01_sc_matrix",
+  "scripts", "02_sc_integration_matrix", "config_integration.R"
+)
+source(config_path)
+```
+
+```{r paths}
+# Use scib_scores_with_scvi.csv if available (script 11b), else scib_scores.csv (script 11)
+scores_file <- file.path(benchmark_output_dir, "scib_scores_with_scvi.csv")
+if (!file.exists(scores_file)) {
+  scores_file <- file.path(benchmark_output_dir, "scib_scores.csv")
+  cat("Using scores from script 11 (scVI not included)\n")
+} else {
+  cat("Using scores from script 11b (includes scVI)\n")
+}
+
+metrics_file <- file.path(benchmark_output_dir, "scib_metrics_with_scvi.csv")
+if (!file.exists(metrics_file)) {
+  metrics_file <- file.path(benchmark_output_dir, "scib_metrics.csv")
+}
+
+cat("Scores file:", scores_file, "\n")
+cat("Metrics file:", metrics_file, "\n")
+```
+
+## 1. Aggregate scores
+
+```{r aggregate-scores}
+scores <- read.csv(scores_file)
+kable(scores, digits = 3, caption = "Aggregate integration scores (0–1)")
+```
+
+```{r plot-aggregate, fig.width=8, fig.height=4}
+scores |>
+  filter(!is.na(suppressWarnings(as.numeric(overall)))) |>
+  mutate(across(c(batch_removal, bio_conservation, overall), as.numeric)) |>
+  pivot_longer(-method, names_to = "component", values_to = "score") |>
+  mutate(component = factor(component,
+                            levels = c("overall", "batch_removal", "bio_conservation"),
+                            labels = c("Overall", "Batch removal", "Bio conservation")),
+         method = reorder(method, ifelse(component == "Overall", score, NA_real_),
+                          na.rm = TRUE)) |>
+  ggplot(aes(x = method, y = score, fill = component)) +
+  geom_col(position = "dodge", width = 0.7) +
+  geom_text(aes(label = round(score, 2)), position = position_dodge(0.7),
+            vjust = -0.3, size = 3) +
+  scale_fill_manual(values = c(
+    "Overall"          = "#2C6E91",
+    "Batch removal"    = "#E07B39",
+    "Bio conservation" = "#4CAF50"
+  )) +
+  scale_y_continuous(limits = c(0, 1.05)) +
+  labs(title = "Integration scores by method", x = NULL, y = "Score (0–1)", fill = NULL) +
+  theme(legend.position = "top")
+
+```
+
+## 2. Per-metric breakdown
+
+```{r per-metric}
+metrics <- read.csv(metrics_file)
+kable(metrics, digits = 3, caption = "scib-metrics per method")
+```
+
+```{r heatmap-metrics, fig.width=10, fig.height=5}
+metrics_mat <- metrics |>
+  filter(!grepl("Metric Type|Aggregate", Embedding)) |>
+  mutate(Embedding = gsub("X_pca_|X_", "", Embedding)) |>
+  mutate(across(-Embedding, as.numeric)) |>
+  column_to_rownames("Embedding") |>
+  select(-Batch.correction, -Bio.conservation, -Total) |>
+  as.matrix()
+
+pheatmap(
+  metrics_mat,
+  cluster_rows    = TRUE,
+  cluster_cols    = FALSE,
+  display_numbers = TRUE,
+  number_format   = "%.2f",
+  fontsize_number = 8,
+  main            = "scib metrics per method",
+  color           = colorRampPalette(c("#F7F7F7", "#2C6E91"))(50)
+)
+
+```
+
+## 3. UMAPs
+
+```{r show-umaps, results='asis', out.width="100%"}
+method_order <- c("pca", "pca_harmony", "scanorama", "scvi")
+method_labels <- c(
+  pca         = "Unintegrated (PCA)",
+  pca_harmony = "Harmony",
+  scanorama   = "Scanorama",
+  scvi        = "scVI"
+)
+
+for (m in method_order) {
+  f <- file.path(benchmark_output_dir, paste0("umap_", m, ".png"))
+  if (file.exists(f)) {
+    cat(sprintf("\n### %s\n\n", method_labels[[m]]))
+    img_b64 <- base64enc::dataURI(file = f, mime = "image/png")
+    cat(sprintf('<img src="%s" style="width:100%%"/>\n\n', img_b64))
+  }
+}
+```
+
+## 4. Decision
+
+<!-- Fill in after reviewing metrics and UMAPs -->
+
+**Method chosen:** \_\_\_\_\_\_\_
+
+**Justification:**
+
+-   Overall score:
+-   Batch removal (iLISI, kBET, graph connectivity):
+-   Bio conservation (NMI, ARI, cLISI):
+-   Visual inspection (batch mixing vs cell type separation):
+
+**Parameters confirmed in `config_integration.R` for script 12:**
+
+```         
+harmony_theta    =
+harmony_lambda   =
+dims_integration = 1:
+```

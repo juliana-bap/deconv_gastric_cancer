@@ -37,7 +37,15 @@ deconv_gastric_cancer/
 │   │   │   │   └── configs/             # config_TEMPLATE.R (dataset configs are local only)
 │   │   │   └── 02_sc_integration_matrix/ # Multi-dataset integration (scripts 10–16)
 │   │   │       ├── config_integration_TEMPLATE.R
-│   │   │       └── 10_merge_prepare.R   # Merge, batch-aware HVG, PCA baseline
+│   │   │       ├── 10_merge_prepare.R        # Merge 5 datasets, batch-aware HVG, PCA baseline
+│   │   │       ├── 10b_export_h5ad.R         # Export merged object to h5ad (Python input)
+│   │   │       ├── 11_integration_benchmark.py  # Monolithic benchmark (all methods, single run)
+│   │   │       ├── 11a_harmony.py            # Harmony embedding — Nobel (CPU)
+│   │   │       ├── 11b_scanorama.py          # Scanorama embedding — Nobel (CPU)
+│   │   │       ├── 11b_scvi_benchmark.py     # scVI embedding — Colab (GPU required)
+│   │   │       ├── 11d_scib_metrics.py       # scib-metrics scoring — Colab (GPU required)
+│   │   │       ├── 12_final_integration.R    # Harmony final integration + clustering
+│   │   │       └── 13_rogue.R                # ROGUE cluster purity (all resolutions)
 │   │   └── notebooks/                   # Quarto exploration notebooks
 │   │       ├── datasets/
 │   │       ├── qc_exploration/
@@ -45,7 +53,11 @@ deconv_gastric_cancer/
 │   │       ├── clustering/
 │   │       ├── rogue/
 │   │       ├── annotation/
-│   │       └── integration/             # Templates: benchmark, post-integration, cell annotation
+│   │       └── integration/
+│   │           ├── benchmark_results.qmd        # scib-metrics results + method choice
+│   │           ├── explore_harmony_clusters.qmd # Post-integration cluster exploration + ROGUE
+│   │           ├── 11c_scvi_colab.ipynb         # scVI training notebook (Colab)
+│   │           └── scvi_colab.ipynb             # scVI exploration (Colab)
 │   └── 02_deconv_benchmarking/          # Etapa 2: tool benchmarking (planned)
 │
 ├── chapter_3_clinical/                  # Clinical application (planned)
@@ -261,6 +273,92 @@ Available notebooks and their pipeline checkpoints:
 
 ---
 
+## Multi-dataset integration (`02_sc_integration_matrix`)
+
+This phase merges all five preprocessed datasets into a single Seurat object, evaluates integration methods, and produces the final integrated reference used for cell type annotation and deconvolution.
+
+The phase follows two sub-steps:
+
+1. **Integration benchmark (scripts 10–11d):** merge datasets, compute embeddings with four methods (Unintegrated PCA, Harmony, Scanorama, scVI), and evaluate them with [scib-metrics](https://scib-metrics.readthedocs.io/) (Luecken et al. 2022, Nat Methods). Scoring: 40% batch removal + 60% biological conservation.
+2. **Final integration (scripts 12–13):** run the chosen method (Harmony) at multiple clustering resolutions, evaluate cluster purity with ROGUE, and choose the resolution for annotation.
+
+### Compute environments
+
+This phase uses three different environments depending on the step:
+
+| Environment | Where | Used for |
+|---|---|---|
+| R (Nobel) | Server | Scripts 10, 12, 13 |
+| Python — `deconv_integration_py` | Nobel | Scripts 11a (Harmony), 11b (Scanorama) |
+| Google Colab (T4 GPU) | Cloud | Scripts 11b_scvi, 11d_scib_metrics |
+
+> **Why Colab for scVI and scib-metrics?** The Nobel server's CPUs do not support the AVX instruction set required by JAX, which is a core dependency of both scvi-tools and scib-metrics. These scripts must be run on a GPU-enabled environment. Google Colab with a T4 GPU runtime (~2h for scib-metrics with ~207k cells) is a practical option; any GPU cluster with JAX support is also compatible.
+
+### Config
+
+All scripts in this phase read their inputs and outputs from a shared config file:
+
+```bash
+# Copy the template and fill in absolute paths for your machine/server
+cp chapter_2_sc_deconv_benchmarking/01_sc_matrix/scripts/02_sc_integration_matrix/config_integration_TEMPLATE.R \
+   chapter_2_sc_deconv_benchmarking/01_sc_matrix/scripts/02_sc_integration_matrix/config_integration.R
+```
+
+> Dataset-specific configs (`config_integration.R`) are **not versioned** — they contain absolute paths that differ between machines.
+
+### Running scripts
+
+```bash
+# From the repo root (required for here::here() to work)
+cd ~/doutorado/deconv_gastric_cancer
+
+INTEGRATION="chapter_2_sc_deconv_benchmarking/01_sc_matrix/scripts/02_sc_integration_matrix"
+CONFIG="$INTEGRATION/config_integration.R"
+
+Rscript $INTEGRATION/10_merge_prepare.R $CONFIG
+Rscript $INTEGRATION/10b_export_h5ad.R  $CONFIG
+```
+
+For Python scripts on Nobel:
+
+```bash
+python $INTEGRATION/11a_harmony.py   <h5ad_path>
+python $INTEGRATION/11b_scanorama.py <h5ad_path>
+```
+
+For scVI and scib-metrics, upload `11b_scvi_benchmark.py` and `11d_scib_metrics.py` to Google Colab along with the h5ad file and run them in a T4 GPU runtime. Download the resulting `.npy` embeddings and `scib_scores.csv` back to the benchmark directory.
+
+After the benchmark, review `notebooks/integration/benchmark_results.qmd` to choose the integration method, then continue:
+
+```bash
+Rscript $INTEGRATION/12_final_integration.R $CONFIG
+Rscript $INTEGRATION/13_rogue.R             $CONFIG
+```
+
+### Pipeline steps
+
+| Step | Script | Environment | Purpose | Pause for notebook? |
+|------|--------|-------------|---------|---------------------|
+| 10 | `10_merge_prepare.R` | Nobel (R) | Merge 5 datasets; batch-aware HVG selection (3 000 genes); PCA baseline (50 PCs) | — |
+| 10b | `10b_export_h5ad.R` | Nobel (R) | Export merged Seurat object to h5ad for Python methods | — |
+| 11a | `11a_harmony.py` | Nobel (Python) | Harmony embedding → `X_pca_harmony.npy` | — |
+| 11b | `11b_scanorama.py` | Nobel (Python) | Scanorama embedding → `X_scanorama.npy` | — |
+| 11b_scvi | `11b_scvi_benchmark.py` | **Colab (GPU)** | scVI embedding → `X_scvi.npy` | — |
+| 11d | `11d_scib_metrics.py` | **Colab (GPU)** | scib-metrics benchmark → `scib_scores.csv` | ✋ **benchmark_results.qmd** |
+| 12 | `12_final_integration.R` | Nobel (R) | Harmony final integration; FindClusters at res 0.3, 0.5, 0.8, 1.0 | — |
+| 13 | `13_rogue.R` | Nobel (R) | ROGUE cluster purity per dataset per resolution | ✋ **explore_harmony_clusters.qmd** |
+
+> **Script 11 (`11_integration_benchmark.py`)** is a monolithic alternative that runs all four methods in a single script. It is included for reference but requires a GPU environment for scVI and JAX. Use the modular scripts (11a–11d) for the split Nobel/Colab workflow.
+
+### Exploration notebooks
+
+| Notebook | Trigger | Purpose |
+|----------|---------|---------|
+| `benchmark_results.qmd` | After script 11d | Visualise scib-metrics scores; choose integration method |
+| `explore_harmony_clusters.qmd` | After scripts 12 + 13 | Inspect UMAPs by batch and resolution; ROGUE scores; choose clustering resolution for annotation |
+
+---
+
 ## Setup
 
 ### 1. Clone the repository
@@ -342,6 +440,8 @@ Install from <https://quarto.org/docs/get-started/> (version ≥ 1.4).
 - **Ensembl IDs as rownames:** gene symbols are held in feature metadata; the mapping comes from `01_sc_matrix/annotation/ensembl109_full_mapping.rds`.
 - **Portable paths via `here::here()`:** no hardcoded absolute paths in any versioned script. Run R from inside the repo directory.
 - **Modular configs:** every decision (thresholds, resolutions, sample exclusions) is documented in a per-dataset config file, not scattered across scripts.
+- **Harmony chosen for integration:** selected based on scib-metrics benchmark across four methods (Unintegrated PCA, Harmony, Scanorama, scVI). Harmony achieved the best overall score (0.538 vs unintegrated 0.474), balancing batch removal (40%) and biological conservation (60%). It also runs without GPU or JAX, making it suitable for the server environment.
+- **Intestinal metaplasia excluded at integration:** CDX2⁺/MUC2⁺ IM epithelium is transcriptionally similar to intestinal-type gastric cancer and would blur the normal/malignant boundary in the reference matrix. IM samples from GSE249874 are filtered out at the merge step (script 10).
 
 ---
 
@@ -376,16 +476,22 @@ Install from <https://quarto.org/docs/get-started/> (version ≥ 1.4).
 **Integration**
 - [x] Sample sheet with clinical metadata for all datasets
 - [x] Script 10 — merge, batch-aware HVG selection, PCA baseline
-- [ ] Script 11 — integration benchmark (scib-metrics: Unintegrated, Harmony, Scanorama, scVI)
-- [ ] Script 12 — final integration (chosen method)
+- [x] Script 11 — integration benchmark (scib-metrics) → Harmony chosen (overall 0.538)
+- [x] Script 12 — final integration with Harmony; clustering at res 0.3, 0.5, 0.8, 1.0
+- [x] Script 13 — ROGUE cluster purity evaluation
+- [ ] Choose clustering resolution; update config
 - [ ] Script 14 — inferCNV (malignant vs normal epithelium)
 - [ ] Script 15 — cell type annotation
 - [ ] Script 16 — reference matrix export (train/test split by patient)
 
-**Deconvolution**
-- [ ] Reference matrix finalized
-- [ ] Deconvolution tool benchmarking
-- [ ] Deconvolution applied to clinical bulk RNA-seq
+**Deconvolution benchmarking** *(based on Tran et al. 2021)*
+- [ ] Define benchmark design (methods, pseudobulk mixtures, evaluation metrics)
+- [ ] Generate pseudobulk mixtures from reference matrix
+- [ ] Run deconvolution tools
+- [ ] Evaluate performance
+
+**Deconvolution — clinical application**
+- [ ] Deconvolution applied to Amazon patient bulk RNA-seq
 - [ ] Clinical association analyses
 
 ---

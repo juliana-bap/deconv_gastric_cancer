@@ -61,6 +61,8 @@ __pycache__/
 **/config_integration.R
 !**/config_integration_TEMPLATE.R
 
+**/10b_export_h5ad.R #apenas para corrigir um erro pontual, que foi corrigido e validado depois
+
 # HPC job scripts (cluster-specific, not portable)
 **/pbs/
 
@@ -68,8 +70,6 @@ __pycache__/
 CLAUDE.md
 docs/ONBOARDING.md
 chapter_2_sc_deconv_benchmarking/01_sc_matrix/reports/*
-
-
 chapter_2_sc_deconv_benchmarking/01_sc_matrix/reports/00_dataset_report_template.md
 
 # AI agent context files (local-only, not for public repo)
