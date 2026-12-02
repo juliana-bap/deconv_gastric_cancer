@@ -70,6 +70,11 @@ merged_integration_path <- file.path(
   integration_base_dir, "merged", "all_datasets_merged_pca.rds"
 )
 
+# Script 10 → 11 — h5ad export (Python benchmark reads this)
+h5ad_integration_path <- file.path(
+  integration_base_dir, "merged", "all_datasets_merged_pca.h5ad"
+)
+
 # Integration benchmark report directory (script 11)
 benchmark_output_dir <- file.path(integration_base_dir, "benchmark")
 
@@ -121,6 +126,17 @@ harmony_batch_var <- "dataset_id"
 harmony_theta      <- 2    # diversity clustering penalty (higher = more mixing)
 harmony_lambda     <- 1    # ridge regression penalty
 harmony_max_iter   <- 10   # max correction iterations
+
+
+# ============================================================================
+# Notebook explore_harmony_clusters — RESOLUÇÃO DE CLUSTER
+# ============================================================================
+# Preencher após explorar o notebook explore_harmony_clusters.qmd.
+# Testar resoluções: 0.3, 0.5, 0.8, 1.0.
+# Escolher a que melhor captura os tipos celulares esperados
+# (epiteliais, T cells, B cells, mieloides, fibroblastos, endoteliais).
+
+resolution_annotation <- 0.5   # ajustar após exploração visual
 
 
 # ============================================================================
