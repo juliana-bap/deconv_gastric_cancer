@@ -1,29 +1,33 @@
 # =============================================================================
 # SCRIPT: install_r_deps.R
 # Project: Gastric Cancer Deconvolution
-# Purpose: One-shot installer for all R packages required by the
-#          sc_pre_proc pipeline (scripts 00–09).
+# Purpose: One-shot installer for all R packages required by the pipeline
+#          (scripts 00–09 pre-processing + scripts 10–13 integration).
 #
 # Usage:
-#   Rscript scripts/setup/install_r_deps.R
+#   Rscript setup/install_r_deps.R
 #
 # Notes:
 #   - Idempotent: skips packages already installed.
-#   - Run this once after cloning the repo, before executing the pipeline.
+#   - Run once after cloning the repo, before executing the pipeline.
 #   - For full reproducibility, after the first successful pipeline run,
 #     initialize renv with `renv::init()` and commit the resulting renv.lock.
 # =============================================================================
 
 cran_packages <- c(
-  "Seurat",       # >= 5.0
+  "Seurat",         # >= 5.0
+  "SeuratWrappers", # RunHarmony and other wrappers (script 12)
   "Matrix",
   "ggplot2",
   "patchwork",
   "pheatmap",
   "dplyr",
-  "tibble",       # required by ROGUE internals
-  "here",         # portable project-root detection
-  "reticulate",   # R <-> Python bridge for h5ad export
+  "tidyr",          # pivot_longer used by script 13 (ROGUE heatmap)
+  "tibble",         # required by ROGUE internals
+  "here",           # portable project-root detection
+  "reticulate",     # R <-> Python bridge for h5ad export
+  "base64enc",      # embed PNG images in Quarto notebooks
+  "scales",         # percent_format in batch composition plots
   "BiocManager",
   "remotes",
   "knitr",

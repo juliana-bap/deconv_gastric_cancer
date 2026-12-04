@@ -1,0 +1,234 @@
+---
+title: "Integration Results — Cluster Resolution Exploration"
+author: "Juliana Pinto"
+date: today
+format:
+  html:
+    embed-resources: true
+    toc: true
+    toc-depth: 3
+editor: visual
+---
+
+<!--
+Run after script 12_final_integration.R and 13_rogue.R.
+
+The integration method is set by `integration_method` in config_integration.R.
+Expected files in data/sc_reference/processed/integrated/<method>/:
+  - all_datasets_<method>.rds
+  - plots/umap_<method>_dataset.png
+  - plots/umap_<method>_singler.png
+  - plots/umap_<method>_clusters_res0.3.png  ... res1.0.png
+Expected files in data/sc_reference/processed/integrated/rogue/:
+  - rogue_scores_res*.csv
+  - rogue_summary_res*.csv
+  - plots/rogue_barplot_res*.png
+  - plots/rogue_heatmap_res*.png
+-->
+
+## Setup
+
+```{r libs, message=FALSE, warning=FALSE}
+library(Seurat)
+library(ggplot2)
+library(dplyr)
+library(patchwork)
+library(knitr)
+library(scales)
+
+theme_set(theme_classic(base_size = 12))
+```
+
+```{r config}
+config_path <- here::here(
+  "chapter_2_sc_deconv_benchmarking", "01_sc_matrix",
+  "scripts", "02_sc_integration_matrix", "config_integration.R"
+)
+source(config_path)
+
+method      <- integration_method   # e.g. "harmony"
+method_dir  <- dirname(integrated_seurat_path)
+plots_dir   <- file.path(method_dir, "plots")
+
+cluster_prefix <- paste0(method, "_clusters_res")
+
+dataset_colors <- c(
+  "GSE163558" = "#E63946",
+  "GSE201347" = "#2A9D8F",
+  "GSE249874" = "#E9C46A",
+  "GSE275648" = "#457B9D",
+  "GSE308231" = "#9B2226"
+)
+```
+
+```{r load}
+cat("Loading integrated object:", integrated_seurat_path, "\n")
+seurat <- readRDS(integrated_seurat_path)
+cat("Cells:", ncol(seurat), "\n")
+cat("Genes:", nrow(seurat), "\n")
+
+cluster_cols <- grep(cluster_prefix, colnames(seurat@meta.data), value = TRUE)
+cat("Available resolutions:", paste(cluster_cols, collapse = ", "), "\n")
+```
+
+## 1. UMAP — Batch and provisional labels
+
+```{r umap-batch, results='asis'}
+# dataset UMAP + singler (labels version + legend version side by side)
+for (suffix in c("dataset", "singler", "singler_legend")) {
+  f <- file.path(plots_dir, sprintf("umap_%s_%s.png", method, suffix))
+  if (file.exists(f)) {
+    img_b64 <- base64enc::dataURI(file = f, mime = "image/png")
+    cat(sprintf('<img src="%s" style="width:100%%"/>\n\n', img_b64))
+  } else {
+    cat(sprintf("*File not found: %s*\n\n", basename(f)))
+  }
+}
+```
+
+## 2. UMAPs by cluster resolution
+
+Each resolution yields a different number of clusters. Assess which best captures
+the expected cell types in gastric cancer (epithelial, immune, stromal).
+
+```{r umap-clusters, results='asis'}
+resolutions <- c(0.3, 0.5, 0.8, 1.0)
+for (res in resolutions) {
+  f   <- file.path(plots_dir, sprintf("umap_%s_clusters_res%.1f.png", method, res))
+  col <- paste0(cluster_prefix, res)
+  n_clusters <- if (col %in% colnames(seurat@meta.data)) {
+    length(unique(seurat[[col, drop = TRUE]]))
+  } else NA
+
+  cat(sprintf("\n### Resolution %.1f — %s clusters\n\n",
+              res, ifelse(is.na(n_clusters), "?", n_clusters)))
+
+  if (file.exists(f)) {
+    img_b64 <- base64enc::dataURI(file = f, mime = "image/png")
+    cat(sprintf('<img src="%s" style="width:100%%"/>\n\n', img_b64))
+  } else {
+    cat(sprintf("*File not found: %s*\n\n", basename(f)))
+  }
+}
+```
+
+## 3. Cells per cluster
+
+```{r cells-per-cluster}
+res_chosen <- paste0(cluster_prefix, resolution_annotation)
+
+seurat[[res_chosen, drop = TRUE]] |>
+  table() |>
+  as.data.frame() |>
+  setNames(c("cluster", "n_cells")) |>
+  arrange(desc(n_cells)) |>
+  kable(caption = paste("Cells per cluster —", res_chosen))
+```
+
+## 4. Batch composition per cluster
+
+```{r batch-composition}
+df <- seurat@meta.data |>
+  select(dataset_id, cluster = all_of(res_chosen)) |>
+  count(cluster, dataset_id) |>
+  group_by(cluster) |>
+  mutate(pct = n / sum(n) * 100) |>
+  ungroup()
+
+ggplot(df, aes(x = cluster, y = pct, fill = dataset_id)) +
+  geom_col() +
+  scale_fill_manual(values = dataset_colors) +
+  scale_y_continuous(labels = percent_format(scale = 1)) +
+  labs(title = paste("Batch composition per cluster —", res_chosen),
+       x = "Cluster", y = "% cells", fill = "Dataset") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+## 5. Provisional labels per cluster (singler_hpca)
+
+```{r singler-per-cluster}
+if ("singler_hpca" %in% colnames(seurat@meta.data)) {
+  seurat@meta.data |>
+    select(cluster = all_of(res_chosen), singler_hpca) |>
+    count(cluster, singler_hpca) |>
+    group_by(cluster) |>
+    slice_max(n, n = 3) |>
+    ungroup() |>
+    kable(caption = "Top 3 singler_hpca labels per cluster (provisional)")
+}
+```
+
+## 6. Cluster purity — ROGUE
+
+ROGUE (Liu et al. 2020, Nat Commun) evaluates the internal homogeneity of each cluster.
+Score near 1 = pure cluster; low score = heterogeneous cluster (candidate for sub-clustering).
+Computed per dataset and summarised as mean — see `13_rogue.R`.
+
+```{r rogue-setup}
+rogue_dir       <- file.path(integration_base_dir, "rogue")
+rogue_plots_dir <- file.path(rogue_dir, "plots")
+```
+
+### 6.1 ROGUE barplots by resolution
+
+```{r rogue-barplots, results='asis'}
+for (res in resolutions) {
+  f <- file.path(rogue_plots_dir, sprintf("rogue_barplot_res%.1f.png", res))
+  if (file.exists(f)) {
+    cat(sprintf("\n#### Resolution %.1f\n\n", res))
+    img_b64 <- base64enc::dataURI(file = f, mime = "image/png")
+    cat(sprintf('<img src="%s" style="width:100%%"/>\n\n', img_b64))
+  }
+}
+```
+
+### 6.2 ROGUE heatmaps (cluster × dataset)
+
+```{r rogue-heatmaps, results='asis'}
+for (res in resolutions) {
+  f <- file.path(rogue_plots_dir, sprintf("rogue_heatmap_res%.1f.png", res))
+  if (file.exists(f)) {
+    cat(sprintf("\n#### Resolution %.1f\n\n", res))
+    img_b64 <- base64enc::dataURI(file = f, mime = "image/png")
+    cat(sprintf('<img src="%s" style="width:100%%"/>\n\n', img_b64))
+  }
+}
+```
+
+### 6.3 Mean ROGUE per cluster (chosen resolution)
+
+```{r rogue-table}
+rogue_csv <- file.path(rogue_dir, sprintf("rogue_summary_res%.1f.csv",
+                                          resolution_annotation))
+if (file.exists(rogue_csv)) {
+  read.csv(rogue_csv) |>
+    select(cluster, mean_rogue) |>
+    mutate(mean_rogue = round(mean_rogue, 3)) |>
+    arrange(mean_rogue) |>
+    kable(caption = sprintf("Mean ROGUE per cluster — res %.1f (sorted least to most pure)",
+                            resolution_annotation))
+} else {
+  cat("File not found:", rogue_csv, "\nRun 13_rogue.R first.\n")
+}
+```
+
+## 7. Decision
+
+<!-- Fill in after visual inspection -->
+
+**Integration method:** `r integration_method`
+
+**Chosen resolution:** _______
+
+**Rationale:**
+
+- Biologically interpretable number of clusters:
+- Clusters matching expected cell types (epithelial, T cells, B cells, myeloid, fibroblasts, endothelial):
+- Clusters with batch contamination:
+- Clusters with low ROGUE (candidates for sub-clustering):
+
+**Update in config_integration.R before script 14:**
+
+```r
+resolution_annotation <-   # chosen resolution
+```

@@ -83,6 +83,9 @@ integrated_seurat_path <- file.path(
   integration_base_dir, "harmony", "all_datasets_harmony.rds"
 )
 
+# Script 13 — ROGUE output
+rogue_output_dir <- file.path(integration_base_dir, "rogue")
+
 # Script 14 — inferCNV output
 infercnv_output_dir <- file.path(integration_base_dir, "infercnv")
 
@@ -129,14 +132,18 @@ harmony_max_iter   <- 10   # max correction iterations
 
 
 # ============================================================================
-# Notebook explore_harmony_clusters — RESOLUÇÃO DE CLUSTER
+# Integration method and cluster resolution (set after explore_integration_results.qmd)
 # ============================================================================
-# Preencher após explorar o notebook explore_harmony_clusters.qmd.
-# Testar resoluções: 0.3, 0.5, 0.8, 1.0.
-# Escolher a que melhor captura os tipos celulares esperados
-# (epiteliais, T cells, B cells, mieloides, fibroblastos, endoteliais).
+# integration_method: the method used for the final integration in script 12.
+#   Used by the notebook to build file paths (e.g. umap_harmony_dataset.png).
+#   Change this if you switch to a different method (scanorama, scvi, etc.).
+# resolution_annotation: chosen Leiden resolution after visual inspection and
+#   ROGUE evaluation. Test values: 0.3, 0.5, 0.8, 1.0. Choose the resolution
+#   that best captures expected cell types (epithelial, T cells, B cells,
+#   myeloid, fibroblasts, endothelial) with minimal batch contamination.
 
-resolution_annotation <- 0.5   # ajustar após exploração visual
+integration_method    <- "harmony"   # adjust if method changes
+resolution_annotation <- 0.5         # adjust after explore_integration_results.qmd
 
 
 # ============================================================================

@@ -1,3 +1,25 @@
+# Conda environment for the Python components of the gastric cancer
+# deconvolution pipeline (Nobel HPC server).
+#
+# Covers (Nobel, CPU/GPU):
+#   - Script 09b : CellTypist cell type annotation (celltypist)
+#   - Script 11a : Harmony integration benchmarking (harmonypy)
+#   - Script 11b : Scanorama integration benchmarking (scanorama)
+#
+# Requires GPU — Google Colab (separate environment):
+#   - Script 11b_scvi : scVI model training (scvi-tools, jax)
+#   - Script 11d      : Integration quality benchmark (scib-metrics)
+#   These packages are present in the environment but require a GPU to run.
+#   Run them on Google Colab (free T4 GPU) or a Nobel GPU partition.
+#   See README.md > Multi-dataset integration > Compute environments.
+#
+# Create:    conda env create -f environment.yml
+# Activate:  conda activate deconv_gc_py
+# Update:    conda env update -f environment.yml --prune
+#
+# Point reticulate (R) to this environment via ~/.Renviron:
+#   RETICULATE_PYTHON=/home/<user>/.conda/envs/deconv_gc_py/bin/python
+
 name: deconv_gc_py
 channels:
   - conda-forge

@@ -8,6 +8,8 @@
 # Input:  all_datasets_merged_pca.rds (script 10)
 # Output: all_datasets_harmony.rds
 #         plots/umap_harmony_dataset.png
+#         plots/umap_harmony_singler.png         (labels, no legend)
+#         plots/umap_harmony_singler_legend.png  (legend, no labels)
 #         plots/umap_harmony_clusters_res*.png
 # Usage:  Rscript 12_final_integration.R <config_integration.R>
 # Author: Juliana Pinto
@@ -122,7 +124,7 @@ cat("Saving plots...\n")
 
 save_plot <- function(p, filename, width = 12, height = 6) {
   path <- file.path(plots_dir, filename)
-  ggsave(path, p, width = width, height = height, dpi = 300)
+  ggsave(path, p, width = width, height = height, dpi = 300, bg = "white")
   cat("  Saved:", path, "\n")
 }
 
@@ -151,10 +153,15 @@ save_plot(p_dataset, "umap_harmony_dataset.png")
 
 # UMAP by singler_hpca (provisional labels)
 if ("singler_hpca" %in% colnames(seurat@meta.data)) {
+  n_labels <- length(unique(seurat$singler_hpca))
+  singler_cols <- DiscretePalette(n_labels, palette = "polychrome")
+
+  # Version with in-plot labels only (no legend — cleaner for presentations)
   p_labels <- DimPlot(
     seurat,
     reduction  = "umap_harmony",
     group.by   = "singler_hpca",
+    cols       = singler_cols,
     pt.size    = 0.3,
     label      = TRUE,
     label.size = 2.5,
@@ -162,18 +169,37 @@ if ("singler_hpca" %in% colnames(seurat@meta.data)) {
   ) + ggtitle("Harmony — singler_hpca (provisional)") +
     theme(legend.position = "none")
   save_plot(p_labels, "umap_harmony_singler.png", width = 10, height = 8)
+
+  # Version with compact legend (right side) — no in-plot labels
+  p_labels_legend <- DimPlot(
+    seurat,
+    reduction  = "umap_harmony",
+    group.by   = "singler_hpca",
+    cols       = singler_cols,
+    pt.size    = 0.3,
+    label      = FALSE
+  ) + ggtitle("Harmony — singler_hpca (provisional)") +
+    theme(legend.position  = "right",
+          legend.text      = element_text(size = 6),
+          legend.key.size  = unit(0.3, "cm"),
+          legend.spacing.y = unit(0.1, "cm")) +
+    guides(color = guide_legend(override.aes = list(size = 2), ncol = 2))
+  save_plot(p_labels_legend, "umap_harmony_singler_legend.png",
+            width = 13, height = 8)
 }
 
 # UMAP by cluster resolution
 for (res in resolutions) {
   col_name <- paste0("harmony_clusters_res", res)
   n_clusters <- length(unique(seurat[[col_name, drop = TRUE]]))
+  cluster_cols <- DiscretePalette(n_clusters, palette = "polychrome")
   p_clust <- DimPlot(
     seurat,
-    reduction = "umap_harmony",
-    group.by  = col_name,
-    pt.size   = 0.3,
-    label     = TRUE,
+    reduction  = "umap_harmony",
+    group.by   = col_name,
+    cols       = cluster_cols,
+    pt.size    = 0.3,
+    label      = TRUE,
     label.size = 3
   ) + ggtitle(sprintf("Harmony clusters — res %.1f (%d clusters)", res, n_clusters)) +
     theme(legend.position = "none")
