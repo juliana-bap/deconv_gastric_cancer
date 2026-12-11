@@ -40,8 +40,8 @@ deconv_gastric_cancer/
 │   │   │       ├── 10_merge_prepare.R        # Merge 5 datasets, batch-aware HVG, PCA baseline
 │   │   │       ├── 10b_export_h5ad.R         # Export merged object to h5ad (Python input)
 │   │   │       ├── 11_integration_benchmark.py  # Monolithic benchmark (all methods, single run)
-│   │   │       ├── 11a_harmony.py            # Harmony embedding — Nobel (CPU)
-│   │   │       ├── 11b_scanorama.py          # Scanorama embedding — Nobel (CPU)
+│   │   │       ├── 11a_harmony.py            # Harmony embedding — Server (CPU)
+│   │   │       ├── 11b_scanorama.py          # Scanorama embedding — Server (CPU)
 │   │   │       ├── 11b_scvi_benchmark.py     # scVI embedding — Colab (GPU required)
 │   │   │       ├── 11d_scib_metrics.py       # scib-metrics scoring — Colab (GPU required)
 │   │   │       ├── 12_final_integration.R    # Harmony final integration + clustering
@@ -288,11 +288,11 @@ This phase uses three different environments depending on the step:
 
 | Environment | Where | Used for |
 |---|---|---|
-| R (Nobel) | Server | Scripts 10, 12, 13 |
-| Python — `deconv_integration_py` | Nobel | Scripts 11a (Harmony), 11b (Scanorama) |
+| R | Server | Scripts 10, 12, 13 |
+| Python — `deconv_integration_py` | Server | Scripts 11a (Harmony), 11b (Scanorama) |
 | Google Colab (T4 GPU) | Cloud | Scripts 11b_scvi, 11d_scib_metrics |
 
-> **Why Colab for scVI and scib-metrics?** The Nobel server's CPUs do not support the AVX instruction set required by JAX, which is a core dependency of both scvi-tools and scib-metrics. These scripts must be run on a GPU-enabled environment. Google Colab with a T4 GPU runtime (~2h for scib-metrics with ~207k cells) is a practical option; any GPU cluster with JAX support is also compatible.
+> **Why Colab for scVI and scib-metrics?** The server's CPUs may not support the AVX instruction set required by JAX, which is a core dependency of both scvi-tools and scib-metrics. These scripts must be run on a GPU-enabled environment. Google Colab with a T4 GPU runtime (~2h for scib-metrics with ~207k cells) is a practical option; any GPU cluster with JAX support is also compatible.
 
 ### Config
 
@@ -319,7 +319,7 @@ Rscript $INTEGRATION/10_merge_prepare.R $CONFIG
 Rscript $INTEGRATION/10b_export_h5ad.R  $CONFIG
 ```
 
-For Python scripts on Nobel:
+For Python scripts on the server:
 
 ```bash
 python $INTEGRATION/11a_harmony.py   <h5ad_path>
@@ -339,17 +339,17 @@ Rscript $INTEGRATION/13_rogue.R             $CONFIG
 
 | Step | Script | Environment | Purpose | Pause for notebook? |
 |------|--------|-------------|---------|---------------------|
-| 10 | `10_merge_prepare.R` | Nobel (R) | Merge 5 datasets; batch-aware HVG selection (3 000 genes); PCA baseline (50 PCs) | — |
-| 10b | `10b_export_h5ad.R` | Nobel (R) | Export merged Seurat object to h5ad for Python methods | — |
-| 11a | `11a_harmony.py` | Nobel (Python) | Harmony embedding → `X_pca_harmony.npy` | — |
-| 11b | `11b_scanorama.py` | Nobel (Python) | Scanorama embedding → `X_scanorama.npy` | — |
+| 10 | `10_merge_prepare.R` | Server (R) | Merge 5 datasets; batch-aware HVG selection (3 000 genes); PCA baseline (50 PCs) | — |
+| 10b | `10b_export_h5ad.R` | Server (R) | Export merged Seurat object to h5ad for Python methods | — |
+| 11a | `11a_harmony.py` | Server (Python) | Harmony embedding → `X_pca_harmony.npy` | — |
+| 11b | `11b_scanorama.py` | Server (Python) | Scanorama embedding → `X_scanorama.npy` | — |
 | 11b_scvi | `11b_scvi_benchmark.py` | **Colab (GPU)** | scVI embedding → `X_scvi.npy` | — |
 | 11d | `11d_scib_metrics.py` | **Colab (GPU)** | scib-metrics benchmark → `scib_scores.csv` | ✋ **benchmark_results.qmd** |
-| 12 | `12_final_integration.R` | Nobel (R) | Harmony final integration; FindClusters at res 0.3, 0.5, 0.8, 1.0 | — |
-| 13 | `13_rogue.R` | Nobel (R) | ROGUE cluster purity per dataset per resolution | ✋ **00_explore_integration_template.qmd** |
-| 14 | `14_infercnv.R` | Nobel (R) | InferCNV on epithelial suspect clusters to distinguish tumor from normal | ✋ cluster decisions CSV |
+| 12 | `12_final_integration.R` | Server (R) | Harmony final integration; FindClusters at res 0.3, 0.5, 0.8, 1.0 | — |
+| 13 | `13_rogue.R` | Server (R) | ROGUE cluster purity per dataset per resolution | ✋ **00_explore_integration_template.qmd** |
+| 14 | `14_infercnv.R` | Server (R) | InferCNV on epithelial suspect clusters to distinguish tumor from normal | ✋ cluster decisions CSV |
 
-> **Script 11 (`11_integration_benchmark.py`)** is a monolithic alternative that runs all four methods in a single script. It is included for reference but requires a GPU environment for scVI and JAX. Use the modular scripts (11a–11d) for the split Nobel/Colab workflow.
+> **Script 11 (`11_integration_benchmark.py`)** is a monolithic alternative that runs all four methods in a single script. It is included for reference but requires a GPU environment for scVI and JAX. Use the modular scripts (11a–11d) for the split server/Colab workflow.
 
 > ⚠️ **Script 14 (`14_infercnv.R`) must be run from its own directory**, not from the repo root. Unlike all other pipeline scripts, it uses `source("config_integration.R")` with a relative path:
 > ```bash
@@ -427,19 +427,19 @@ Install from <https://quarto.org/docs/get-started/> (version ≥ 1.4).
 
 | Package | Version | Role | Environment |
 |---------|---------|------|-------------|
-| celltypist | 1.7.1 | Cell type annotation (script 09b) | Nobel |
-| scanpy | 1.11.5 | scRNA-seq analysis + h5ad I/O | Nobel |
-| anndata | 0.11.4 | h5ad data structures | Nobel |
-| harmonypy | 2.1.0 | Harmony integration embedding (script 11a) | Nobel |
-| scanorama | 1.7.4 | Scanorama integration embedding (script 11b) | Nobel |
+| celltypist | 1.7.1 | Cell type annotation (script 09b) | Server |
+| scanpy | 1.11.5 | scRNA-seq analysis + h5ad I/O | Server |
+| anndata | 0.11.4 | h5ad data structures | Server |
+| harmonypy | 2.1.0 | Harmony integration embedding (script 11a) | Server |
+| scanorama | 1.7.4 | Scanorama integration embedding (script 11b) | Server |
 | scvi-tools | 1.3.3 | scVI model training (script 11b_scvi) | **Colab (GPU)** |
 | scib-metrics | 0.5.6 | Integration quality benchmark (script 11d) | **Colab (GPU)** |
 | jax / jaxlib | 0.6.2 | Backend for scVI and scib-metrics | **Colab (GPU)** |
-| scipy, numpy, pandas | — | Data processing | Nobel |
+| scipy, numpy, pandas | — | Data processing | Server |
 
 > **Note:** scvi-tools and scib-metrics require a GPU (JAX backend). Run scripts
 > `11b_scvi_benchmark.py` and `11d_scib_metrics.py` on Google Colab (T4 runtime)
-> or a Nobel GPU partition. See [Multi-dataset integration](#multi-dataset-integration)
+> or a GPU-enabled server. See [Multi-dataset integration](#multi-dataset-integration)
 > for step-by-step instructions.
 
 ### Tested versions
