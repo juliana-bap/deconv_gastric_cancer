@@ -346,16 +346,26 @@ Rscript $INTEGRATION/13_rogue.R             $CONFIG
 | 11b_scvi | `11b_scvi_benchmark.py` | **Colab (GPU)** | scVI embedding → `X_scvi.npy` | — |
 | 11d | `11d_scib_metrics.py` | **Colab (GPU)** | scib-metrics benchmark → `scib_scores.csv` | ✋ **benchmark_results.qmd** |
 | 12 | `12_final_integration.R` | Nobel (R) | Harmony final integration; FindClusters at res 0.3, 0.5, 0.8, 1.0 | — |
-| 13 | `13_rogue.R` | Nobel (R) | ROGUE cluster purity per dataset per resolution | ✋ **explore_harmony_clusters.qmd** |
+| 13 | `13_rogue.R` | Nobel (R) | ROGUE cluster purity per dataset per resolution | ✋ **00_explore_integration_template.qmd** |
+| 14 | `14_infercnv.R` | Nobel (R) | InferCNV on epithelial suspect clusters to distinguish tumor from normal | ✋ cluster decisions CSV |
 
 > **Script 11 (`11_integration_benchmark.py`)** is a monolithic alternative that runs all four methods in a single script. It is included for reference but requires a GPU environment for scVI and JAX. Use the modular scripts (11a–11d) for the split Nobel/Colab workflow.
+
+> ⚠️ **Script 14 (`14_infercnv.R`) must be run from its own directory**, not from the repo root. Unlike all other pipeline scripts, it uses `source("config_integration.R")` with a relative path:
+> ```bash
+> cd chapter_2_sc_deconv_benchmarking/01_sc_matrix/scripts/02_sc_integration_matrix
+> Rscript 14_infercnv.R
+> ```
 
 ### Exploration notebooks
 
 | Notebook | Trigger | Purpose |
 |----------|---------|---------|
-| `benchmark_results.qmd` | After script 11d | Visualise scib-metrics scores; choose integration method |
-| `explore_harmony_clusters.qmd` | After scripts 12 + 13 | Inspect UMAPs by batch and resolution; ROGUE scores; choose clustering resolution for annotation |
+| `00_benchmark_results_template.qmd` | After script 11d | Visualise scib-metrics scores; choose integration method |
+| `00_explore_integration_template.qmd` | After scripts 12 + 13 | Inspect UMAPs by batch and resolution; ROGUE scores per resolution; **choose clustering resolution** for annotation |
+| `00_cluster_qc_template.qmd` | After script 13 (resolution chosen) | Cluster-level QC: metrics per cluster, ROGUE, CellTypist/SingleR labels, marker genes; fill `cluster_decisions_res0.5.csv` |
+| `00_post_integration_template.qmd` | After cluster decisions filled | Deep exploration of the chosen integration: batch mixing detail, label harmonisation, marker genes per cluster |
+| `00_cell_annotation_template.qmd` | After script 14 (InferCNV) | Final cell type annotation integrating CNV results, cluster decisions, and marker genes |
 
 ---
 
@@ -413,22 +423,37 @@ Install from <https://quarto.org/docs/get-started/> (version ≥ 1.4).
 | SingleR, celldex | Bioconductor | Automated annotation |
 | ROGUE | GitHub (PaulingLiu) | Cluster purity |
 
-### Python (≥ 3.10)
+### Python (≥ 3.10) — `deconv_gc_py` conda environment
 
-| Package | Role |
-|---------|------|
-| celltypist ≥ 1.6 | Cell type annotation |
-| scanpy, anndata | h5ad I/O |
-| scipy, numpy, pandas | Data processing |
+| Package | Version | Role | Environment |
+|---------|---------|------|-------------|
+| celltypist | 1.7.1 | Cell type annotation (script 09b) | Nobel |
+| scanpy | 1.11.5 | scRNA-seq analysis + h5ad I/O | Nobel |
+| anndata | 0.11.4 | h5ad data structures | Nobel |
+| harmonypy | 2.1.0 | Harmony integration embedding (script 11a) | Nobel |
+| scanorama | 1.7.4 | Scanorama integration embedding (script 11b) | Nobel |
+| scvi-tools | 1.3.3 | scVI model training (script 11b_scvi) | **Colab (GPU)** |
+| scib-metrics | 0.5.6 | Integration quality benchmark (script 11d) | **Colab (GPU)** |
+| jax / jaxlib | 0.6.2 | Backend for scVI and scib-metrics | **Colab (GPU)** |
+| scipy, numpy, pandas | — | Data processing | Nobel |
 
-### Tested versions (pilot run — GSE163558)
+> **Note:** scvi-tools and scib-metrics require a GPU (JAX backend). Run scripts
+> `11b_scvi_benchmark.py` and `11d_scib_metrics.py` on Google Colab (T4 runtime)
+> or a Nobel GPU partition. See [Multi-dataset integration](#multi-dataset-integration)
+> for step-by-step instructions.
+
+### Tested versions
 
 | Tool | Version |
 |------|---------|
 | R | 4.4.x |
 | Seurat | 5.x |
 | Python | 3.10 |
-| CellTypist | 1.6+ |
+| CellTypist | 1.7.1 |
+| harmonypy | 2.1.0 |
+| scanorama | 1.7.4 |
+| scvi-tools | 1.3.3 |
+| scib-metrics | 0.5.6 |
 | Quarto | 1.7.26 |
 
 ---

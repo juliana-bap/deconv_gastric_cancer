@@ -1,0 +1,448 @@
+---
+title: "Integration Results — Cluster Resolution Exploration"
+author: "Juliana Pinto"
+date: today
+format:
+  html:
+    embed-resources: true
+    toc: true
+    toc-depth: 3
+editor: visual
+---
+
+<!--
+Run after script 12_final_integration.R and 13_rogue.R.
+Expected files in data/sc_reference/processed/integrated/<method>/:
+  - all_datasets_<method>.rds
+  - plots/umap_<method>_dataset.png
+  - plots/umap_<method>_singler.png
+  - plots/umap_<method>_singler_legend.png
+  - plots/umap_<method>_clusters_res0.3.png  ... res1.0.png
+Expected files in data/sc_reference/processed/integrated/rogue/:
+  - rogue_scores_res*.csv
+  - rogue_summary_res*.csv
+-->
+
+## Setup
+
+```{r libs, message=FALSE, warning=FALSE}
+library(Seurat)
+library(ggplot2)
+library(patchwork)
+library(dplyr)
+library(tidyr)
+library(knitr)
+library(scales)
+
+theme_set(theme_classic(base_size = 12))
+```
+
+```{r config}
+config_path <- here::here(
+  "chapter_2_sc_deconv_benchmarking", "01_sc_matrix",
+  "scripts", "02_sc_integration_matrix", "config_integration.R"
+)
+source(config_path)
+
+method     <- integration_method   # e.g. "harmony"
+method_dir <- dirname(integrated_seurat_path)
+plots_dir  <- file.path(method_dir, "plots")
+rogue_dir  <- file.path(integration_base_dir, "rogue")
+
+cluster_prefix <- paste0(method, "_clusters_res")
+
+# Fixed dataset palette (5 datasets)
+dataset_colors <- c(
+  "GSE163558" = "#E63946",
+  "GSE201347" = "#2A9D8F",
+  "GSE249874" = "#E9C46A",
+  "GSE275648" = "#457B9D",
+  "GSE308231" = "#9B2226"
+)
+
+# Consistent ROGUE colour scale (used in all heatmaps and FeaturePlots)
+rogue_scale <- scale_fill_gradient2(
+  low = "#d73027", mid = "white", high = "#1a9850",
+  midpoint = 0.65, limits = c(0, 1), na.value = "grey80",
+  name = "ROGUE"
+)
+
+# Generate n distinct cluster colours (extends polychrome beyond its 36-colour cap)
+make_cluster_palette <- function(n) {
+  base <- c(
+    "#E41A1C","#377EB8","#4DAF4A","#984EA3","#FF7F00","#A65628",
+    "#F781BF","#999999","#66C2A5","#FC8D62","#8DA0CB","#E78AC3",
+    "#A6D854","#FFD92F","#E5C494","#B3B3B3","#1B9E77","#D95F02",
+    "#7570B3","#E7298A","#66A61E","#E6AB02","#A6761D","#666666",
+    "#8DD3C7","#FFFFB3","#BEBADA","#FB8072","#80B1D3","#FDB462",
+    "#B3DE69","#FCCDE5","#D9D9D9","#BC80BD","#CCEBC5","#FFED6F"
+  )
+  if (n <= length(base)) return(base[seq_len(n)])
+  colorRampPalette(base)(n)
+}
+
+resolutions <- c(0.3, 0.5, 0.8, 1.0)
+```
+
+```{r load}
+cat("Loading integrated object:", integrated_seurat_path, "\n")
+seurat <- readRDS(integrated_seurat_path)
+cat("Cells:", ncol(seurat), "\n")
+cat("Genes:", nrow(seurat), "\n")
+
+cluster_cols <- grep(cluster_prefix, colnames(seurat@meta.data), value = TRUE)
+cat("Available resolutions:", paste(cluster_cols, collapse = ", "), "\n")
+```
+
+## 1. UMAP — Batch and provisional labels
+
+```{r umap-batch, results='asis'}
+for (suffix in c("dataset", "singler", "singler_legend")) {
+  f <- file.path(plots_dir, sprintf("umap_%s_%s.png", method, suffix))
+  if (file.exists(f)) {
+    img_b64 <- base64enc::dataURI(file = f, mime = "image/png")
+    cat(sprintf('<img src="%s" style="width:100%%"/>\n\n', img_b64))
+  } else {
+    cat(sprintf("*File not found: %s*\n\n", basename(f)))
+  }
+}
+```
+
+## 2. UMAPs by cluster resolution
+
+Each resolution yields a different number of clusters. Assess which best captures
+the expected cell types in gastric cancer (epithelial, immune, stromal).
+
+```{r umap-clusters, results='asis'}
+for (res in resolutions) {
+  f   <- file.path(plots_dir, sprintf("umap_%s_clusters_res%.1f.png", method, res))
+  col <- paste0(cluster_prefix, res)
+  n_clusters <- if (col %in% colnames(seurat@meta.data)) {
+    length(unique(seurat[[col, drop = TRUE]]))
+  } else NA
+
+  cat(sprintf("\n### Resolution %.1f — %s clusters\n\n",
+              res, ifelse(is.na(n_clusters), "?", n_clusters)))
+
+  if (file.exists(f)) {
+    img_b64 <- base64enc::dataURI(file = f, mime = "image/png")
+    cat(sprintf('<img src="%s" style="width:100%%"/>\n\n', img_b64))
+  } else {
+    cat(sprintf("*File not found: %s*\n\n", basename(f)))
+  }
+}
+```
+
+## 3. Cells per cluster
+
+```{r cells-per-cluster}
+res_chosen <- paste0(cluster_prefix, resolution_annotation)
+
+seurat[[res_chosen, drop = TRUE]] |>
+  table() |>
+  as.data.frame() |>
+  setNames(c("cluster", "n_cells")) |>
+  arrange(desc(n_cells)) |>
+  kable(caption = paste("Cells per cluster —", res_chosen))
+```
+
+## 4. Batch composition per cluster
+
+Each bar = one cluster. Colours = datasets. Clusters dominated by a single dataset may indicate incomplete batch correction.
+
+```{r batch-composition, fig.width=12, fig.height=5}
+clust_order <- as.character(sort(as.integer(
+  unique(seurat@meta.data[[res_chosen]])
+)))
+
+df <- seurat@meta.data |>
+  select(dataset_id, cluster = all_of(res_chosen)) |>
+  count(cluster, dataset_id) |>
+  group_by(cluster) |>
+  mutate(pct = n / sum(n) * 100) |>
+  ungroup() |>
+  mutate(cluster = factor(cluster, levels = clust_order))
+
+ggplot(df, aes(x = cluster, y = pct, fill = dataset_id)) +
+  geom_col() +
+  scale_fill_manual(values = dataset_colors) +
+  scale_y_continuous(labels = percent_format(scale = 1)) +
+  labs(title = paste("Batch composition per cluster —", res_chosen),
+       x = "Cluster", y = "% cells", fill = "Dataset") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+## 5. Provisional labels per cluster
+
+Top 5 most frequent labels per cluster (SingleR and CellTypist when available).
+Percentage = fraction of cells in that cluster carrying the label.
+Use as a provisional guide only — SingleR mislabels malignant cells (trained on normal tissue).
+
+```{r singler-per-cluster}
+clust_order_factor <- factor(
+  as.character(sort(as.integer(unique(seurat@meta.data[[res_chosen]])))),
+  levels = as.character(sort(as.integer(unique(seurat@meta.data[[res_chosen]]))))
+)
+
+if ("singler_hpca" %in% colnames(seurat@meta.data)) {
+  seurat@meta.data |>
+    select(cluster = all_of(res_chosen), singler_hpca) |>
+    mutate(cluster = factor(cluster, levels = levels(clust_order_factor))) |>
+    count(cluster, singler_hpca) |>
+    group_by(cluster) |>
+    mutate(pct = round(n / sum(n) * 100, 1)) |>
+    slice_max(n, n = 5) |>
+    ungroup() |>
+    kable(caption = "Top 5 SingleR/HPCA labels per cluster — % = fraction of cluster cells")
+}
+```
+
+```{r celltypist-per-cluster}
+# CellTypist labels (imported in script 09c → 10 → 12)
+celltypist_col <- grep("celltypist", colnames(seurat@meta.data),
+                       value = TRUE, ignore.case = TRUE)[1]
+
+if (!is.na(celltypist_col)) {
+  cat(sprintf("CellTypist column found: %s\n\n", celltypist_col))
+  seurat@meta.data |>
+    select(cluster = all_of(res_chosen), label = all_of(celltypist_col)) |>
+    mutate(cluster = factor(cluster, levels = levels(clust_order_factor))) |>
+    count(cluster, label) |>
+    group_by(cluster) |>
+    mutate(pct = round(n / sum(n) * 100, 1)) |>
+    slice_max(n, n = 5) |>
+    ungroup() |>
+    kable(caption = sprintf("Top 5 CellTypist labels per cluster (%s)", celltypist_col))
+} else {
+  cat("*CellTypist column not found in metadata — run scripts 09b/09c if needed.*\n")
+}
+```
+
+```{r label-comparison}
+# Side-by-side comparison: SingleR top-1 vs CellTypist top-1 per cluster.
+# Concordance is assessed at the broad-compartment level, not exact label match,
+# because the two references use different ontologies.
+broad_compartment <- function(label) {
+  label <- tolower(label)
+  dplyr::case_when(
+    grepl("t_cell|nk_cell|regulatory|cytotoxic|helper|treg|gamma.delta|mait|ilc", label) ~ "T/NK/ILC",
+    grepl("b_cell|plasma|germinal|naive b|memory b|age.assoc", label)                    ~ "B/Plasma",
+    grepl("monocyte|macrophage|dc|dendritic|neutrophil|mast|basophil|eosinophil|granulocyte", label) ~ "Myeloid",
+    grepl("epithelial|hepatocyte|keratinocyte|neuroepithelial", label)                   ~ "Epithelial",
+    grepl("endothelial", label)                                                           ~ "Endothelial",
+    grepl("fibroblast|smooth.muscle|stromal|chondrocyte|tissue.stem|msc|osteoblast", label) ~ "Stromal",
+    TRUE ~ "Other"
+  )
+}
+
+has_singler    <- "singler_hpca"  %in% colnames(seurat@meta.data)
+has_celltypist <- !is.na(celltypist_col)
+
+if (has_singler && has_celltypist) {
+  top1_singler <- seurat@meta.data |>
+    select(cluster = all_of(res_chosen), singler_hpca) |>
+    mutate(cluster = factor(cluster, levels = levels(clust_order_factor))) |>
+    count(cluster, singler_hpca) |>
+    group_by(cluster) |>
+    slice_max(n, n = 1, with_ties = FALSE) |>
+    ungroup() |>
+    mutate(singler_pct = round(n / sum(n) * 100, 1)) |>  # pct within cluster recomputed below
+    select(cluster, singler_top1 = singler_hpca, singler_n = n)
+
+  # Recompute pct correctly per cluster
+  cluster_totals <- seurat@meta.data |>
+    count(cluster = .data[[res_chosen]]) |>
+    mutate(cluster = factor(cluster, levels = levels(clust_order_factor)))
+
+  top1_singler <- top1_singler |>
+    left_join(cluster_totals, by = "cluster") |>
+    mutate(singler_pct = round(singler_n / n * 100, 1)) |>
+    select(cluster, singler_top1, singler_pct)
+
+  top1_celltypist <- seurat@meta.data |>
+    select(cluster = all_of(res_chosen), label = all_of(celltypist_col)) |>
+    mutate(cluster = factor(cluster, levels = levels(clust_order_factor))) |>
+    count(cluster, label) |>
+    group_by(cluster) |>
+    slice_max(n, n = 1, with_ties = FALSE) |>
+    ungroup() |>
+    left_join(cluster_totals, by = "cluster") |>
+    mutate(celltypist_pct = round(n.x / n.y * 100, 1)) |>
+    select(cluster, celltypist_top1 = label, celltypist_pct)
+
+  comparison <- top1_singler |>
+    left_join(top1_celltypist, by = "cluster") |>
+    mutate(
+      compartment_singler    = broad_compartment(singler_top1),
+      compartment_celltypist = broad_compartment(celltypist_top1),
+      concordant = ifelse(compartment_singler == compartment_celltypist, "yes", "NO")
+    )
+
+  comparison |>
+    kable(caption = "SingleR vs CellTypist — top-1 label per cluster (concordance at broad-compartment level)")
+} else {
+  cat("*Requires both singler_hpca and CellTypist columns in metadata.*\n")
+}
+```
+
+## 6. Cluster purity — ROGUE
+
+ROGUE (Liu et al. 2020, Nat Commun) measures the internal homogeneity of each cluster.
+Score near 1 = pure cluster (single cell type); low score = heterogeneous cluster.
+Computed per dataset within each cluster to control for batch effects (see `13_rogue.R`).
+
+Reference thresholds: > 0.8 = pure (green dashed), < 0.5 = mixed (red dashed).
+
+```{r rogue-helper}
+# Load and reshape one ROGUE scores CSV into long format
+load_rogue_long <- function(res) {
+  csv <- file.path(rogue_dir, sprintf("rogue_scores_res%.1f.csv", res))
+  if (!file.exists(csv)) return(NULL)
+
+  mat <- read.csv(csv, row.names = 1, check.names = FALSE)
+
+  long <- mat |>
+    tibble::rownames_to_column("dataset") |>
+    pivot_longer(-dataset, names_to = "cluster", values_to = "rogue") |>
+    mutate(
+      cluster = sub("^X", "", cluster),   # remove X prefix from numeric col names
+      rogue   = as.numeric(rogue)
+    ) |>
+    filter(!is.na(rogue))
+
+  return(long)
+}
+```
+
+```{r rogue-loop, fig.width=12, fig.height=5, results='asis'}
+for (res in resolutions) {
+  long <- load_rogue_long(res)
+  if (is.null(long)) {
+    cat(sprintf("\n### Resolution %.1f\n\n*ROGUE output not found — run 13_rogue.R first.*\n\n", res))
+    next
+  }
+
+  col        <- paste0(cluster_prefix, res)
+  n_clusters <- if (col %in% colnames(seurat@meta.data))
+                  length(unique(seurat[[col, drop = TRUE]])) else NA
+  clust_lvls <- if (!is.na(n_clusters)) {
+    # Numeric order (character sort gives 0,1,10,11...,2,20,...)
+    as.character(sort(as.integer(unique(long$cluster))))
+  } else unique(long$cluster)
+
+  long <- long |> mutate(cluster = factor(cluster, levels = clust_lvls))
+  clust_cols <- setNames(make_cluster_palette(length(clust_lvls)), clust_lvls)
+
+  # Summary per cluster
+  summary_df <- long |>
+    group_by(cluster) |>
+    summarise(mean_rogue = mean(rogue, na.rm = TRUE),
+              min_rogue  = min(rogue,  na.rm = TRUE),
+              max_rogue  = max(rogue,  na.rm = TRUE),
+              .groups = "drop") |>
+    arrange(mean_rogue)
+
+  cat(sprintf("\n### Resolution %.1f — %s clusters\n\n",
+              res, ifelse(is.na(n_clusters), "?", n_clusters)))
+
+  # --- Boxplot: cluster purity across datasets ---
+  p_box <- ggplot(long, aes(x = cluster, y = rogue, fill = cluster)) +
+    geom_boxplot(outlier.shape = 21, width = 0.6) +
+    geom_jitter(aes(colour = dataset), width = 0.15, size = 2.5, alpha = 0.85) +
+    geom_hline(yintercept = 0.8, linetype = "dashed",
+               colour = "#1a9850", linewidth = 0.5) +
+    geom_hline(yintercept = 0.5, linetype = "dashed",
+               colour = "#d73027", linewidth = 0.5) +
+    annotate("text", x = 0.6, y = 0.82, label = "pure (> 0.8)",
+             hjust = 0, size = 3, colour = "#1a9850") +
+    annotate("text", x = 0.6, y = 0.48, label = "mixed (< 0.5)",
+             hjust = 0, size = 3, colour = "#d73027") +
+    scale_fill_manual(values = clust_cols, guide = "none") +
+    scale_colour_manual(values = dataset_colors, name = "Dataset") +
+    scale_y_continuous(limits = c(0, 1)) +
+    labs(title = sprintf("ROGUE per cluster — res %.1f", res),
+         subtitle = "Each box = one cluster; each point = one dataset",
+         x = "Cluster", y = "ROGUE score") +
+    theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+  print(p_box)
+  cat("\n\n")
+
+  # --- Heatmap: cluster × dataset ---
+  p_heat <- ggplot(long, aes(x = dataset, y = cluster, fill = rogue)) +
+    geom_tile(colour = "white", linewidth = 0.3) +
+    geom_text(aes(label = sprintf("%.2f", rogue)), size = 2.8, colour = "grey20") +
+    rogue_scale +
+    labs(title = sprintf("ROGUE heatmap (cluster × dataset) — res %.1f", res),
+         x = "Dataset", y = "Cluster") +
+    theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+  print(p_heat)
+  cat("\n\n")
+
+  # --- Summary table ---
+  summary_df |>
+    mutate(across(where(is.numeric), \(x) round(x, 3))) |>
+    kable(caption = sprintf("ROGUE summary per cluster — res %.1f (sorted least to most pure)", res)) |>
+    print()
+  cat("\n\n")
+}
+```
+
+## 7. ROGUE on UMAP (chosen resolution)
+
+Mean ROGUE score projected onto the UMAP — low-purity clusters (red) are candidates for sub-clustering or merging.
+
+```{r rogue-umap, fig.width=14, fig.height=6}
+long_chosen <- load_rogue_long(resolution_annotation)
+
+if (!is.null(long_chosen)) {
+  col_chosen <- paste0(cluster_prefix, resolution_annotation)
+
+  # Map mean ROGUE per cluster to each cell
+  cluster_means <- long_chosen |>
+    group_by(cluster) |>
+    summarise(mean_rogue = mean(rogue, na.rm = TRUE), .groups = "drop")
+
+  mean_map <- setNames(cluster_means$mean_rogue, cluster_means$cluster)
+  cell_clusters <- as.character(seurat@meta.data[[col_chosen]])
+  seurat$rogue_score <- unname(mean_map[cell_clusters])
+
+  p_clust <- DimPlot(seurat, reduction = paste0("umap_", method),
+                     group.by = col_chosen, label = TRUE, label.size = 3) +
+    ggtitle(sprintf("Clusters (res %.1f)", resolution_annotation)) +
+    NoLegend()
+
+  p_rogue <- FeaturePlot(seurat, features = "rogue_score",
+                          reduction = paste0("umap_", method), order = TRUE) +
+    scale_colour_gradient2(low = "#d73027", mid = "white", high = "#1a9850",
+                           midpoint = 0.65, limits = c(0, 1), name = "ROGUE") +
+    ggtitle("Mean ROGUE per cluster on UMAP")
+
+  p_clust + p_rogue
+} else {
+  cat("ROGUE output not found for resolution", resolution_annotation,
+      "— run 13_rogue.R first.\n")
+}
+```
+
+## 8. Decision
+
+<!-- Fill in after visual inspection -->
+
+**Integration method:** `r integration_method`
+
+**Chosen resolution:** _______
+
+**Rationale:**
+
+- Biologically interpretable number of clusters:
+- Clusters matching expected cell types (epithelial, T cells, B cells, myeloid, fibroblasts, endothelial):
+- Clusters with batch contamination (single-dataset dominated):
+- Clusters with low ROGUE (candidates for sub-clustering or merging):
+
+**Update in config_integration.R before script 14:**
+
+```r
+resolution_annotation <-   # chosen resolution
+```

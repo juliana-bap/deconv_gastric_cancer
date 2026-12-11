@@ -1,0 +1,491 @@
+---
+title: "Cluster QC and Identity Verification"
+author: "Juliana Pinto"
+date: today
+format:
+  html:
+    embed-resources: true
+    toc: true
+    toc-depth: 3
+editor: visual
+---
+
+<!--
+Run after explore_integration_results.qmd (resolution chosen).
+
+Purpose:
+  Confirm which clusters are biological populations vs artefacts
+  (doublets, ambient RNA, contamination) before annotation.
+
+Inputs:
+  - all_datasets_<method>.rds   (script 12)
+  - config_integration.R        (sets cluster lists and paths)
+
+Output:
+  - cluster_decisions_res{resolution}.csv
+    Fill in this file and commit before running script 15.
+
+Design:
+  Cluster lists (qc_suspect_clusters, epithelial_suspect_clusters, etc.)
+  are defined in config_integration.R so this notebook works for any
+  dataset without code changes.
+-->
+
+## Setup
+
+```{r libs, message=FALSE, warning=FALSE}
+library(Seurat)
+library(ggplot2)
+library(patchwork)
+library(dplyr)
+library(tidyr)
+library(knitr)
+
+theme_set(theme_classic(base_size = 12))
+```
+
+```{r config}
+config_path <- here::here(
+  "chapter_2_sc_deconv_benchmarking", "01_sc_matrix",
+  "scripts", "02_sc_integration_matrix", "config_integration.R"
+)
+source(config_path)
+
+method    <- integration_method
+umap_key  <- paste0("umap_", method)
+res_col   <- paste0(method, "_clusters_res", resolution_annotation)
+
+cat("Integration method :", method, "\n")
+cat("Resolution         :", resolution_annotation, "\n")
+cat("Cluster column     :", res_col, "\n")
+```
+
+```{r load}
+cat("Loading integrated object:", integrated_seurat_path, "\n")
+seurat <- readRDS(integrated_seurat_path)
+Idents(seurat) <- res_col
+
+cat("Cells    :", ncol(seurat), "\n")
+cat("Clusters :", length(levels(Idents(seurat))), "\n")
+```
+
+```{r helpers}
+# --- Gene symbol lookup ---
+# In Seurat v5, rownames(seurat[["RNA"]]@meta.data) are numeric indices,
+# NOT the actual feature IDs. Use rownames(seurat) for the real feature names.
+feat_names <- rownames(seurat)          # Ensembl IDs (or symbols if already swapped)
+rna_meta   <- seurat[["RNA"]]@meta.data
+
+if ("gene_symbol" %in% colnames(rna_meta)) {
+  sym_to_id <- setNames(feat_names, rna_meta$gene_symbol)
+} else {
+  sym_to_id <- setNames(feat_names, feat_names)
+}
+
+get_features <- function(symbols) {
+  direct  <- symbols[symbols %in% rownames(seurat)]
+  via_map <- sym_to_id[setdiff(symbols, direct)]
+  via_map <- via_map[!is.na(via_map)]
+  found   <- c(setNames(direct, direct), via_map)
+  missing <- setdiff(symbols, names(found))
+  if (length(missing) > 0)
+    message("Features not found in object: ", paste(missing, collapse = ", "))
+  unname(found)
+}
+
+# --- Cluster highlight on UMAP ---
+highlight_clusters <- function(clusters, title = NULL) {
+  cells <- WhichCells(seurat, idents = as.character(clusters))
+  p <- DimPlot(
+    seurat,
+    reduction        = umap_key,
+    cells.highlight  = cells,
+    sizes.highlight  = 0.5,
+    cols.highlight   = "#E63946",
+    cols             = "grey85"
+  ) + NoLegend()
+  if (!is.null(title)) p <- p + ggtitle(title)
+  p
+}
+
+# --- FeaturePlot with correct gene name as title ---
+feature_plot <- function(symbol, ...) {
+  feat <- get_features(symbol)
+  if (length(feat) == 0) return(NULL)
+  FeaturePlot(seurat, features = feat, reduction = umap_key,
+              order = TRUE, ...) +
+    ggtitle(symbol) +
+    scale_colour_gradient(low = "grey90", high = "#d73027")
+}
+```
+
+## 1. QC Metrics — Suspicious Clusters
+
+Low nFeature + high percent.mt indicate low-quality cells (dying, damaged, ambient
+RNA). Contamination clusters (platelets, cell debris) often have very low nFeature
+and low nCount. Compare suspect clusters against confirmed clean clusters.
+
+**ROGUE reference (chosen resolution):** clusters with mean ROGUE < 0.5 are
+heterogeneous and are priority candidates for deeper investigation.
+
+```{r rogue-reference}
+rogue_csv <- file.path(integration_base_dir, "rogue",
+                       sprintf("rogue_scores_res%.1f.csv", resolution_annotation))
+if (file.exists(rogue_csv)) {
+  rogue_mat  <- read.csv(rogue_csv, row.names = 1, check.names = FALSE)
+  rogue_long <- rogue_mat |>
+    tibble::rownames_to_column("dataset") |>
+    pivot_longer(-dataset, names_to = "cluster", values_to = "rogue") |>
+    mutate(cluster = sub("^X", "", cluster), rogue = as.numeric(rogue)) |>
+    filter(!is.na(rogue))
+
+  rogue_long |>
+    group_by(cluster) |>
+    summarise(mean_rogue = round(mean(rogue, na.rm = TRUE), 3),
+              min_rogue  = round(min(rogue,  na.rm = TRUE), 3),
+              .groups = "drop") |>
+    mutate(cluster = factor(cluster,
+                            levels = as.character(sort(as.integer(unique(cluster)))))) |>
+    arrange(cluster) |>
+    kable(caption = sprintf("ROGUE per cluster — res %.1f", resolution_annotation))
+} else {
+  cat("*ROGUE CSV not found — run 13_rogue.R first.*\n")
+}
+```
+
+```{r qc-vlnplot, fig.width=16, fig.height=10}
+clusters_to_plot <- c(qc_suspect_clusters, qc_reference_clusters)
+seurat_qc <- subset(seurat, idents = clusters_to_plot)
+
+# Colour: red = suspect, blue = reference
+clust_colors <- ifelse(
+  levels(Idents(seurat_qc)) %in% qc_suspect_clusters,
+  "#E63946", "#457B9D"
+)
+
+VlnPlot(
+  seurat_qc,
+  features = c("nFeature_RNA", "nCount_RNA", "percent.mt"),
+  pt.size  = 0,
+  ncol     = 3,
+  cols     = clust_colors
+) & theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+**Interpretation guide:**
+- Red bars = suspect; blue bars = confirmed clean (reference).
+- Clusters with nFeature << clean clusters → likely contamination or empty droplets.
+- Clusters with percent.mt >> clean clusters → dying cells or mitochondrial RNA enrichment.
+
+## 2. Epithelial and Tumor Identity
+
+SingleR (HPCA reference) was trained on **normal** cells and cannot classify malignant
+cells. Gastric cancer cells are frequently mislabeled as keratinocytes or hepatocytes
+because they share keratin/CDX2 gene expression. Before excluding these clusters,
+confirm their true identity with the markers below.
+
+Decision logic:
+
+| EPCAM/CDH1 | KRT1/ALB | Conclusion |
+|------------|----------|------------|
+| ✓ positive | ✗ negative | Epithelial — gastric mucosa or **cancer cells** → keep, run inferCNV (script 14) |
+| ✗ negative | ✓ positive | True skin/liver contamination → exclude |
+| ✗ negative | ✗ negative | Platelets or debris — check PPBP/PF4 |
+
+### 2.1 Pan-epithelial markers
+
+EPCAM and CDH1 (E-cadherin) mark all epithelial cells — normal gastric mucosa and
+malignant cells alike.
+
+```{r pan-epithelial, fig.width=12, fig.height=5}
+p1 <- feature_plot("EPCAM")
+p2 <- feature_plot("CDH1")
+p1 + p2
+```
+
+### 2.2 Gastric / intestinal cancer markers
+
+Expected in genuine gastric epithelial cells and cancer cells:
+
+- **MUC5AC, MUC6, TFF1**: normal foveolar/gland mucosa
+- **CEACAM5, MUC1**: often upregulated in gastric cancer
+- **CDX2**: intestinal-type gastric cancer (Lauren classification)
+
+```{r gastric-markers, fig.width=16, fig.height=10}
+gastric_markers <- c("MUC5AC", "MUC6", "TFF1", "CEACAM5", "MUC1", "CDX2")
+plots <- lapply(gastric_markers, feature_plot)
+plots <- Filter(Negate(is.null), plots)
+wrap_plots(plots, ncol = 3)
+```
+
+### 2.3 Contamination markers
+
+If the suspect clusters express these but NOT EPCAM/CDH1, they are genuine
+contamination (not mislabeled cancer cells):
+
+- **PPBP, PF4**: platelets
+- **KRT1, KRT10**: skin keratinocytes (not expressed in gastric epithelium)
+- **ALB, APOA1**: hepatocytes
+
+```{r contam-markers, fig.width=16, fig.height=10}
+contam_markers <- c("PPBP", "PF4", "KRT1", "KRT10", "ALB", "APOA1")
+plots_c <- lapply(contam_markers, feature_plot)
+plots_c <- Filter(Negate(is.null), plots_c)
+wrap_plots(plots_c, ncol = 3)
+```
+
+### 2.4 Suspect clusters highlighted on UMAP
+
+```{r highlight-epithelial, fig.width=12, fig.height=5}
+p_hi  <- highlight_clusters(
+  epithelial_suspect_clusters,
+  paste("Epithelial suspect:", paste(epithelial_suspect_clusters, collapse = ", "))
+)
+p_ref <- DimPlot(seurat, reduction = umap_key, group.by = "singler_hpca",
+                 label = TRUE, label.size = 2.5, repel = TRUE) +
+  NoLegend() + ggtitle("SingleR labels (reference)")
+p_hi + p_ref
+```
+
+## 3. B Cell Lineage and Plasma Cell Verification
+
+Some clusters receive ambiguous B-lineage labels from SingleR (B_cell, Pre-B, Pro-B)
+or are identified as plasma cells by CellTypist. This section verifies their true
+identity using canonical B cell and plasma cell markers.
+
+**Decision logic:**
+
+| CD19 / MS4A1 / PAX5 | CD38 / PRDM1 | CD34 / DNTT | Conclusion |
+|----------------------|--------------|-------------|------------|
+| High | Low | Negative | Mature / GC B cells → keep |
+| Low–absent | High | Negative | Plasma cells → keep |
+| Negative | Negative | High | Hematopoietic progenitor contamination → exclude |
+
+```{r b-lineage-markers, fig.width=16, fig.height=10}
+b_lineage_markers <- c("CD19", "MS4A1", "PAX5", "CD34", "DNTT")
+plots_l <- lapply(b_lineage_markers, feature_plot)
+plots_l <- Filter(Negate(is.null), plots_l)
+wrap_plots(plots_l, ncol = 3)
+```
+
+```{r highlight-b-lineage, fig.width=14, fig.height=5}
+p_plasma <- highlight_clusters(
+  plasma_cell_clusters,
+  paste("Plasma cell clusters:", paste(plasma_cell_clusters, collapse = ", "))
+)
+p_gcb <- highlight_clusters(
+  gc_b_subclustering_clusters,
+  paste("GC B cell clusters:", paste(gc_b_subclustering_clusters, collapse = ", "))
+)
+p_plasma + p_gcb
+```
+
+## 4. Germinal Centre B Cells — Sub-clustering Check (`r paste(gc_b_subclustering_clusters, collapse = ", ")`)
+
+Clusters in `gc_b_subclustering_clusters` show mixed SingleR labels and are
+identified by CellTypist as germinal centre (GC) B cells or proliferating GC B cells.
+GC B cells are biologically expected in gastric tumours (tertiary lymphoid structures)
+and should be sub-clustered rather than excluded.
+
+This section also screens for erythroid contamination — erythroblasts from blood
+carry haemoglobin genes (HBA1, HBA2, HBB) that are absent in B cell lineages.
+
+**Decision logic:**
+
+| HBA1/HBB | AICDA/BCL6 | MKI67 | Conclusion |
+|-----------|------------|-------|------------|
+| Negative  | Positive   | High  | Proliferating GC B cells → sub-clustering |
+| Negative  | Positive   | Low   | GC B cells (non-proliferating) → sub-clustering |
+| Positive  | Negative   | —     | Erythroid contamination → exclude |
+
+### 4.1 Erythroid contamination check
+
+```{r erythroid-markers, fig.width=16, fig.height=5}
+erythroid_markers <- c("HBA1", "HBB", "GYPA", "HBA2")
+plots_e <- lapply(erythroid_markers, feature_plot)
+plots_e <- Filter(Negate(is.null), plots_e)
+wrap_plots(plots_e, ncol = 4)
+```
+
+### 4.2 Germinal centre B cell markers
+
+```{r gcb-markers, fig.width=16, fig.height=5}
+# AICDA: activation-induced cytidine deaminase (hallmark of GC reaction)
+# BCL6: GC master transcription factor
+# MKI67: proliferation marker (high in dark zone GC B cells)
+# CD38: plasmablast differentiation marker
+gcb_markers <- c("AICDA", "BCL6", "MKI67", "CD38")
+plots_gcb <- lapply(gcb_markers, feature_plot)
+plots_gcb <- Filter(Negate(is.null), plots_gcb)
+wrap_plots(plots_gcb, ncol = 4)
+```
+
+### 4.3 Location and QC
+
+```{r gcb-highlight, fig.width=12, fig.height=5}
+p_gcb <- highlight_clusters(
+  gc_b_subclustering_clusters,
+  paste("GC B cell clusters:", paste(gc_b_subclustering_clusters, collapse = ", "))
+)
+p_all <- DimPlot(seurat, reduction = umap_key, group.by = res_col,
+                 label = TRUE, label.size = 3) +
+  NoLegend() + ggtitle("All clusters (context)")
+p_gcb + p_all
+```
+
+```{r gcb-qc, fig.width=12, fig.height=4}
+# Compare GC B cell clusters (gc_b_subclustering_clusters) against
+# confirmed clean reference clusters (qc_reference_clusters) — both from config.
+clusters_to_compare <- unique(c(gc_b_subclustering_clusters, qc_reference_clusters))
+seurat_gcb <- subset(seurat, idents = clusters_to_compare)
+VlnPlot(seurat_gcb,
+        features = c("nFeature_RNA", "percent.mt"),
+        pt.size = 0, ncol = 2) &
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+## 5. Ambiguous Clusters (`r paste(ambiguous_clusters, collapse = ", ")`)
+
+```{r ambiguous, fig.width=14, fig.height=6, results='asis'}
+for (cl in ambiguous_clusters) {
+  cat(sprintf("\n### Cluster %s\n\n", cl))
+
+  # Location on UMAP
+  p_hi <- highlight_clusters(cl, sprintf("Cluster %s — location", cl))
+
+  # Top SingleR labels
+  if ("singler_hpca" %in% colnames(seurat@meta.data)) {
+    top_labels <- seurat@meta.data |>
+      filter(.data[[res_col]] == cl) |>
+      count(singler_hpca, sort = TRUE) |>
+      slice_head(n = 5)
+    print(kable(top_labels,
+                caption = sprintf("Top SingleR labels — cluster %s", cl)))
+    cat("\n\n")
+  }
+
+  # QC metrics
+  seurat_cl <- subset(seurat, idents = cl)
+  p_vln <- VlnPlot(
+    seurat_cl,
+    features = c("nFeature_RNA", "nCount_RNA", "percent.mt"),
+    pt.size = 0, ncol = 3
+  )
+  p_vln <- p_vln + plot_annotation(
+    title = sprintf("QC metrics — cluster %s", cl)
+  )
+
+  print(p_hi)
+  cat("\n\n")
+  print(p_vln)
+  cat("\n\n")
+}
+```
+
+## 6. Stromal Heterogeneity (Cluster `r paste(stromal_heterogeneous_clusters, collapse = ", ")`)
+
+Clusters in `stromal_heterogeneous_clusters` show mixed stromal labels and low
+ROGUE scores. This reflects **expected biological heterogeneity** — the gastric
+cancer stroma contains multiple co-localised cell types that only separate at
+higher resolutions or with sub-clustering:
+
+| Cell type | Key markers | Relevance in GC |
+|-----------|-------------|-----------------|
+| CAFs (cancer-associated fibroblasts) | FAP, ACTA2, PDGFRA | Immunosuppressive; clinical target |
+| Normal fibroblasts | COL1A1, COL1A2, PDGFRA | Structural |
+| Smooth muscle cells | MYH11, CNN1, TAGLN | Gastric wall muscularis |
+| Pericytes | RGS5, PDGFRB | Vascular support |
+| MSCs | NT5E, THY1 | Precursors |
+
+Note: SingleR's HPCA reference has limited stromal diversity and frequently
+mislabels fibroblasts as osteoblasts due to shared COL1A1/COL1A2 expression.
+These clusters are **sub-clustering candidates**, not exclusion candidates.
+
+```{r stromal-markers, fig.width=16, fig.height=10}
+stromal_markers <- c(
+  "COL1A1",  # pan-fibroblast / structural collagen
+  "FAP",     # CAF-specific
+  "ACTA2",   # alpha-SMA: CAFs + smooth muscle
+  "MYH11",   # smooth muscle (distinguishes SMC from CAFs)
+  "RGS5",    # pericytes
+  "PDGFRA"   # fibroblast lineage
+)
+plots_s <- lapply(stromal_markers, feature_plot)
+plots_s <- Filter(Negate(is.null), plots_s)
+wrap_plots(plots_s, ncol = 3)
+```
+
+```{r highlight-stromal, fig.width=12, fig.height=5}
+p_s <- highlight_clusters(
+  stromal_heterogeneous_clusters,
+  paste("Stromal cluster:", paste(stromal_heterogeneous_clusters, collapse = ", "))
+)
+
+# VlnPlot of key markers within cluster 8
+seurat_s <- subset(seurat, idents = stromal_heterogeneous_clusters)
+print(p_s)
+
+# VlnPlot with gene symbols as titles (get_features returns Ensembl IDs;
+# individual plots created so ggtitle can override with the readable symbol)
+vln_markers_s <- c("COL1A1", "FAP", "MYH11", "RGS5")
+plots_vln_s <- lapply(vln_markers_s, function(sym) {
+  feat <- get_features(sym)
+  if (length(feat) == 0) return(NULL)
+  VlnPlot(seurat_s, features = feat, pt.size = 0) +
+    ggtitle(sym) +
+    theme(axis.title.x = element_blank(), legend.position = "none")
+})
+plots_vln_s <- Filter(Negate(is.null), plots_vln_s)
+if (length(plots_vln_s) > 0) print(wrap_plots(plots_vln_s, ncol = 4))
+```
+
+**Interpretation guide:**
+- ACTA2+/FAP+ and MYH11− → predominantly CAFs
+- MYH11+ → smooth muscle cells present (from gastric muscularis)
+- RGS5+ → pericyte component
+- COL1A1+/PDGFRA+ without FAP → structural fibroblasts
+
+Sub-clustering will separate these populations at higher resolution.
+
+## 7. Decision Table
+
+Review the plots above and fill in the CSV. Decisions:
+
+- `keep` — confirmed biological population
+- `exclude` — artefact (doublet, ambient RNA, contamination)
+- `subclustering_needed` — heterogeneous; planned for sub-clustering
+- `pending` — not yet assessed
+
+```{r decision-table}
+dir.create(dirname(cluster_decisions_path), recursive = TRUE, showWarnings = FALSE)
+
+all_clusters <- sort(as.integer(as.character(
+  unique(seurat@meta.data[[res_col]])
+)))
+
+if (!file.exists(cluster_decisions_path)) {
+  template <- data.frame(
+    cluster              = as.character(all_clusters),
+    decision             = "pending",
+    cell_type_provisional = "",
+    notes                = "",
+    stringsAsFactors     = FALSE
+  )
+  write.csv(template, cluster_decisions_path, row.names = FALSE, quote = TRUE)
+  cat("Template written to:", cluster_decisions_path, "\n")
+  cat("Edit and re-render (or edit the CSV directly) before script 15.\n\n")
+}
+
+decisions <- read.csv(cluster_decisions_path, stringsAsFactors = FALSE)
+kable(decisions,
+      caption = sprintf("Cluster decisions — %s (res %.1f)",
+                        method, resolution_annotation))
+```
+
+**Next step after filling in the table:**
+
+1. Set `resolution_annotation` in `config_integration.R` (if not done).
+2. Commit `cluster_decisions_res{resolution}.csv`.
+3. Run `script 14` (inferCNV) on clusters marked as `epithelial_suspect` to
+   distinguish cancer cells from normal epithelium based on copy-number variation.
+4. Run `script 15` (annotation) using the decision table.

@@ -9,6 +9,7 @@ params:
   dataset_id: "GSExxxxxx"   # ← EDIT THIS LINE before running in RStudio
 ---
 
+```{=html}
 <!--
 ================================================================================
 HOW TO USE THIS NOTEBOOK
@@ -43,10 +44,11 @@ HOW TO USE THIS NOTEBOOK
    - <rogue_output_dir>/<DATASET>_rogue_scores_res<rogue_resolution>.csv
 ================================================================================
 -->
+```
 
 # ROGUE: `r params$dataset_id`
 
-Inspects the output of `08_rogue.R`. ROGUE measures cluster purity (1 = pure, < 0.5 = mixed). Used to detect clusters that may need re-clustering or that are biologically heterogeneous.
+Inspects the output of `08_rogue.R`. ROGUE measures cluster purity (1 = pure, \< 0.5 = mixed). Used to detect clusters that may need re-clustering or that are biologically heterogeneous.
 
 ## Setup
 
