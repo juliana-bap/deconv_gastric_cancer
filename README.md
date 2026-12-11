@@ -288,7 +288,7 @@ This phase uses three different environments depending on the step:
 
 | Environment | Where | Used for |
 |---|---|---|
-| R | Server | Scripts 10, 12, 13 |
+| R — `sc_deconv_r` | Server | Scripts 10, 12, 13 |
 | Python — `deconv_integration_py` | Server | Scripts 11a (Harmony), 11b (Scanorama) |
 | Google Colab (T4 GPU) | Cloud | Scripts 11b_scvi, 11d_scib_metrics |
 
@@ -339,17 +339,17 @@ Rscript $INTEGRATION/13_rogue.R             $CONFIG
 
 | Step | Script | Environment | Purpose | Pause for notebook? |
 |------|--------|-------------|---------|---------------------|
-| 10 | `10_merge_prepare.R` | Server (R) | Merge 5 datasets; batch-aware HVG selection (3 000 genes); PCA baseline (50 PCs) | — |
-| 10b | `10b_export_h5ad.R` | Server (R) | Export merged Seurat object to h5ad for Python methods | — |
-| 11a | `11a_harmony.py` | Server (Python) | Harmony embedding → `X_pca_harmony.npy` | — |
-| 11b | `11b_scanorama.py` | Server (Python) | Scanorama embedding → `X_scanorama.npy` | — |
+| 10 | `10_merge_prepare.R` | R — `sc_deconv_r` | Merge 5 datasets; batch-aware HVG selection (3 000 genes); PCA baseline (50 PCs) | — |
+| 10b | `10b_export_h5ad.R` | R — `sc_deconv_r` | Export merged Seurat object to h5ad for Python methods | — |
+| 11a | `11a_harmony.py` | `deconv_integration_py` | Harmony embedding → `X_pca_harmony.npy` | — |
+| 11b | `11b_scanorama.py` | `deconv_integration_py` | Scanorama embedding → `X_scanorama.npy` | — |
 | 11b_scvi | `11b_scvi_benchmark.py` | **Colab (GPU)** | scVI embedding → `X_scvi.npy` | — |
 | 11d | `11d_scib_metrics.py` | **Colab (GPU)** | scib-metrics benchmark → `scib_scores.csv` | ✋ **benchmark_results.qmd** |
 | 12 | `12_final_integration.R` | Server (R) | Harmony final integration; FindClusters at res 0.3, 0.5, 0.8, 1.0 | — |
-| 13 | `13_rogue.R` | Server (R) | ROGUE cluster purity per dataset per resolution | ✋ **00_explore_integration_template.qmd** |
-| 14 | `14_infercnv.R` | Server (R) | InferCNV on epithelial suspect clusters to distinguish tumor from normal | ✋ cluster decisions CSV |
+| 13 | `13_rogue.R` | R — `sc_deconv_r` | ROGUE cluster purity per dataset per resolution | ✋ **00_explore_integration_template.qmd** |
+| 14 | `14_infercnv.R` | R — `sc_deconv_r` | InferCNV on epithelial suspect clusters to distinguish tumor from normal | ✋ cluster decisions CSV |
 
-> **Script 11 (`11_integration_benchmark.py`)** is a monolithic alternative that runs all four methods in a single script. It is included for reference but requires a GPU environment for scVI and JAX. Use the modular scripts (11a–11d) for the split server/Colab workflow.
+> **Script 11 (`11_integration_benchmark.py`)** is a monolithic alternative that runs all four methods in a single script. It is included for reference but requires a GPU environment for scVI and JAX. Use the modular scripts (11a–11d) for the split workflow.
 
 > ⚠️ **Script 14 (`14_infercnv.R`) must be run from its own directory**, not from the repo root. Unlike all other pipeline scripts, it uses `source("config_integration.R")` with a relative path:
 > ```bash
