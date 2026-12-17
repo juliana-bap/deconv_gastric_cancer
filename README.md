@@ -40,12 +40,16 @@ deconv_gastric_cancer/
 │   │   │       ├── 10_merge_prepare.R        # Merge 5 datasets, batch-aware HVG, PCA baseline
 │   │   │       ├── 10b_export_h5ad.R         # Export merged object to h5ad (Python input)
 │   │   │       ├── 11_integration_benchmark.py  # Monolithic benchmark (all methods, single run)
-│   │   │       ├── 11a_harmony.py            # Harmony embedding — Server (CPU)
-│   │   │       ├── 11b_scanorama.py          # Scanorama embedding — Server (CPU)
+│   │   │       ├── 11a_harmony.py            # Harmony embedding — Server/HPC (CPU)
+│   │   │       ├── 11b_scanorama.py          # Scanorama embedding — Server/HPC (CPU)
 │   │   │       ├── 11b_scvi_benchmark.py     # scVI embedding — Colab (GPU required)
+│   │   │       ├── 11c_scvi_colab.ipynb      # scVI training notebook (Colab)
 │   │   │       ├── 11d_scib_metrics.py       # scib-metrics scoring — Colab (GPU required)
 │   │   │       ├── 12_final_integration.R    # Harmony final integration + clustering
-│   │   │       └── 13_rogue.R                # ROGUE cluster purity (all resolutions)
+│   │   │       ├── 13_rogue.R                # ROGUE cluster purity (all resolutions)
+│   │   │       ├── 14_infercnv.R             # InferCNV — tumor vs normal epithelium (run from this dir)
+│   │   │       └── utils/
+│   │   │           └── mapping_biomart.R     # Generate gene_order_file.tsv for InferCNV
 │   │   └── notebooks/                   # Quarto exploration notebooks
 │   │       ├── datasets/
 │   │       ├── qc_exploration/
@@ -54,10 +58,12 @@ deconv_gastric_cancer/
 │   │       ├── rogue/
 │   │       ├── annotation/
 │   │       └── integration/
-│   │           ├── benchmark_results.qmd        # scib-metrics results + method choice
-│   │           ├── explore_harmony_clusters.qmd # Post-integration cluster exploration + ROGUE
-│   │           ├── 11c_scvi_colab.ipynb         # scVI training notebook (Colab)
-│   │           └── scvi_colab.ipynb             # scVI exploration (Colab)
+│   │           ├── 00_benchmark_results_template.qmd     # scib-metrics results + method choice
+│   │           ├── 00_explore_integration_template.qmd   # Post-integration UMAPs + ROGUE
+│   │           ├── 00_cluster_qc_template.qmd            # Cluster QC + annotation decisions
+│   │           ├── 00_post_integration_template.qmd      # Deep cluster exploration
+│   │           ├── 00_cell_annotation_template.qmd       # Final cell type annotation
+│   │           └── 11c_scvi_colab.ipynb                  # scVI training notebook (Colab)
 │   └── 02_deconv_benchmarking/          # Etapa 2: tool benchmarking (planned)
 │
 ├── chapter_3_clinical/                  # Clinical application (planned)
@@ -288,8 +294,8 @@ This phase uses three different environments depending on the step:
 
 | Environment | Where | Used for |
 |---|---|---|
-| R — `sc_deconv_r` | Server | Scripts 10, 12, 13 |
-| Python — `deconv_integration_py` | Server | Scripts 11a (Harmony), 11b (Scanorama) |
+| R — `sc_deconv_r` | Server/HPC | Scripts 10, 12, 13, 14 |
+| Python — `deconv_integration_py` | Server/HPC | Scripts 11a (Harmony), 11b (Scanorama) |
 | Google Colab (T4 GPU) | Cloud | Scripts 11b_scvi, 11d_scib_metrics |
 
 > **Why Colab for scVI and scib-metrics?** The server's CPUs may not support the AVX instruction set required by JAX, which is a core dependency of both scvi-tools and scib-metrics. These scripts must be run on a GPU-enabled environment. Google Colab with a T4 GPU runtime (~2h for scib-metrics with ~207k cells) is a practical option; any GPU cluster with JAX support is also compatible.
@@ -339,17 +345,17 @@ Rscript $INTEGRATION/13_rogue.R             $CONFIG
 
 | Step | Script | Environment | Purpose | Pause for notebook? |
 |------|--------|-------------|---------|---------------------|
-| 10 | `10_merge_prepare.R` | R — `sc_deconv_r` | Merge 5 datasets; batch-aware HVG selection (3 000 genes); PCA baseline (50 PCs) | — |
-| 10b | `10b_export_h5ad.R` | R — `sc_deconv_r` | Export merged Seurat object to h5ad for Python methods | — |
-| 11a | `11a_harmony.py` | `deconv_integration_py` | Harmony embedding → `X_pca_harmony.npy` | — |
-| 11b | `11b_scanorama.py` | `deconv_integration_py` | Scanorama embedding → `X_scanorama.npy` | — |
+| 10 | `10_merge_prepare.R` | Server/HPC (R) | Merge 5 datasets; batch-aware HVG selection (3 000 genes); PCA baseline (50 PCs) | — |
+| 10b | `10b_export_h5ad.R` | Server/HPC (R) | Export merged Seurat object to h5ad for Python methods | — |
+| 11a | `11a_harmony.py` | Server/HPC (Python) | Harmony embedding → `X_pca_harmony.npy` | — |
+| 11b | `11b_scanorama.py` | Server/HPC (Python) | Scanorama embedding → `X_scanorama.npy` | — |
 | 11b_scvi | `11b_scvi_benchmark.py` | **Colab (GPU)** | scVI embedding → `X_scvi.npy` | — |
 | 11d | `11d_scib_metrics.py` | **Colab (GPU)** | scib-metrics benchmark → `scib_scores.csv` | ✋ **benchmark_results.qmd** |
-| 12 | `12_final_integration.R` | Server (R) | Harmony final integration; FindClusters at res 0.3, 0.5, 0.8, 1.0 | — |
-| 13 | `13_rogue.R` | R — `sc_deconv_r` | ROGUE cluster purity per dataset per resolution | ✋ **00_explore_integration_template.qmd** |
-| 14 | `14_infercnv.R` | R — `sc_deconv_r` | InferCNV on epithelial suspect clusters to distinguish tumor from normal | ✋ cluster decisions CSV |
+| 12 | `12_final_integration.R` | Server/HPC (R) | Harmony final integration; FindClusters at res 0.3, 0.5, 0.8, 1.0 | — |
+| 13 | `13_rogue.R` | Server/HPC (R) | ROGUE cluster purity per dataset per resolution | ✋ **00_explore_integration_template.qmd** |
+| 14 | `14_infercnv.R` | Server/HPC (R) | InferCNV on epithelial suspect clusters to distinguish tumor from normal | ✋ cluster decisions CSV |
 
-> **Script 11 (`11_integration_benchmark.py`)** is a monolithic alternative that runs all four methods in a single script. It is included for reference but requires a GPU environment for scVI and JAX. Use the modular scripts (11a–11d) for the split workflow.
+> **Script 11 (`11_integration_benchmark.py`)** is a monolithic alternative that runs all four methods in a single script. It is included for reference but requires a GPU environment for scVI and JAX. Use the modular scripts (11a–11d) for the split server/Colab workflow.
 
 > ⚠️ **Script 14 (`14_infercnv.R`) must be run from its own directory**, not from the repo root. Unlike all other pipeline scripts, it uses `source("config_integration.R")` with a relative path:
 > ```bash
@@ -359,13 +365,22 @@ Rscript $INTEGRATION/13_rogue.R             $CONFIG
 
 ### Exploration notebooks
 
-| Notebook | Trigger | Purpose |
-|----------|---------|---------|
-| `00_benchmark_results_template.qmd` | After script 11d | Visualise scib-metrics scores; choose integration method |
-| `00_explore_integration_template.qmd` | After scripts 12 + 13 | Inspect UMAPs by batch and resolution; ROGUE scores per resolution; **choose clustering resolution** for annotation |
-| `00_cluster_qc_template.qmd` | After script 13 (resolution chosen) | Cluster-level QC: metrics per cluster, ROGUE, CellTypist/SingleR labels, marker genes; fill `cluster_decisions_res0.5.csv` |
-| `00_post_integration_template.qmd` | After cluster decisions filled | Deep exploration of the chosen integration: batch mixing detail, label harmonisation, marker genes per cluster |
-| `00_cell_annotation_template.qmd` | After script 14 (InferCNV) | Final cell type annotation integrating CNV results, cluster decisions, and marker genes |
+After each pipeline checkpoint, render the corresponding Quarto notebook to inspect results visually:
+
+```bash
+# From the repo root
+quarto render chapter_2_sc_deconv_benchmarking/01_sc_matrix/notebooks/integration/00_benchmark_results_template.qmd
+```
+
+Available notebooks and their pipeline checkpoints:
+
+| Notebook | Directory | Trigger | Purpose |
+|----------|-----------|---------|---------|
+| `00_benchmark_results_template.qmd` | `notebooks/integration/` | After script 11d | Visualise scib-metrics scores; choose integration method |
+| `00_explore_integration_template.qmd` | `notebooks/integration/` | After scripts 12 + 13 | Inspect UMAPs by batch and resolution; ROGUE scores per resolution; **choose clustering resolution** |
+| `00_cluster_qc_template.qmd` | `notebooks/integration/` | After script 13 (resolution chosen) | Cluster-level QC: metrics per cluster, ROGUE, CellTypist/SingleR labels, marker genes; fill `cluster_decisions_res0.5.csv` |
+| `00_post_integration_template.qmd` | `notebooks/integration/` | After cluster decisions filled | Deep exploration of chosen integration: batch mixing, label harmonisation, marker genes per cluster |
+| `00_cell_annotation_template.qmd` | `notebooks/integration/` | After script 14 (InferCNV) | Final cell type annotation integrating CNV results, cluster decisions, and marker genes |
 
 ---
 
@@ -419,23 +434,25 @@ Install from <https://quarto.org/docs/get-started/> (version ≥ 1.4).
 | here | CRAN | Portable path resolution |
 | reticulate | CRAN | R ↔ Python bridge |
 | GEOquery, biomaRt | Bioconductor | GEO + annotation |
+| AnnotationHub, ensembldb | Bioconductor | Genomic coordinates (InferCNV gene order file) |
 | SingleCellExperiment, scDblFinder | Bioconductor | QC / doublet detection |
 | SingleR, celldex | Bioconductor | Automated annotation |
+| infercnv | Bioconductor (Broad) | CNV inference — tumor vs normal epithelium |
 | ROGUE | GitHub (PaulingLiu) | Cluster purity |
 
 ### Python (≥ 3.10) — `deconv_gc_py` conda environment
 
 | Package | Version | Role | Environment |
 |---------|---------|------|-------------|
-| celltypist | 1.7.1 | Cell type annotation (script 09b) | Server |
-| scanpy | 1.11.5 | scRNA-seq analysis + h5ad I/O | Server |
-| anndata | 0.11.4 | h5ad data structures | Server |
-| harmonypy | 2.1.0 | Harmony integration embedding (script 11a) | Server |
-| scanorama | 1.7.4 | Scanorama integration embedding (script 11b) | Server |
+| celltypist | 1.7.1 | Cell type annotation (script 09b) | Server/HPC |
+| scanpy | 1.11.5 | scRNA-seq analysis + h5ad I/O | Server/HPC |
+| anndata | 0.11.4 | h5ad data structures | Server/HPC |
+| harmonypy | 2.1.0 | Harmony integration embedding (script 11a) | Server/HPC |
+| scanorama | 1.7.4 | Scanorama integration embedding (script 11b) | Server/HPC |
 | scvi-tools | 1.3.3 | scVI model training (script 11b_scvi) | **Colab (GPU)** |
 | scib-metrics | 0.5.6 | Integration quality benchmark (script 11d) | **Colab (GPU)** |
 | jax / jaxlib | 0.6.2 | Backend for scVI and scib-metrics | **Colab (GPU)** |
-| scipy, numpy, pandas | — | Data processing | Server |
+| scipy, numpy, pandas | — | Data processing | Server/HPC |
 
 > **Note:** scvi-tools and scib-metrics require a GPU (JAX backend). Run scripts
 > `11b_scvi_benchmark.py` and `11d_scib_metrics.py` on Google Colab (T4 runtime)
@@ -504,8 +521,9 @@ Install from <https://quarto.org/docs/get-started/> (version ≥ 1.4).
 - [x] Script 11 — integration benchmark (scib-metrics) → Harmony chosen (overall 0.538)
 - [x] Script 12 — final integration with Harmony; clustering at res 0.3, 0.5, 0.8, 1.0
 - [x] Script 13 — ROGUE cluster purity evaluation
-- [ ] Choose clustering resolution; update config
-- [ ] Script 14 — inferCNV (malignant vs normal epithelium)
+- [x] Clustering resolution chosen — res 0.5 (24 clusters); cluster decisions filled (`cluster_decisions_res0.5.csv`)
+- [x] Script 14 — InferCNV running (Server/HPC, `sequana_cpu_bigmem`)
+- [ ] Script 14 — interpret InferCNV heatmap; update cluster decisions
 - [ ] Script 15 — cell type annotation
 - [ ] Script 16 — reference matrix export (train/test split by patient)
 
